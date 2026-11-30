@@ -8,6 +8,8 @@ import {
   addLegendType,
   addLocation,
   addPrimitive,
+  addToken as addTokenCore,
+  addTokenState as addTokenStateCore,
   applyGenerationToMap,
   applyProfileToProject as applyProfileToProjectCore,
   applyStructureToMap,
@@ -25,16 +27,20 @@ import {
   deleteMarker,
   deletePrimitive,
   deletePrimitives,
+  deleteToken as deleteTokenCore,
+  deleteTokenState as deleteTokenStateCore,
   detachProfile as detachProfileCore,
   fallbackTypeForKind,
   findPrimitive,
   insertPrimitiveCopy,
+  insertTokenCopy,
   legendTypeById,
   moveMarker,
   movePrimitive,
   movePrimitives,
   movePrimitiveVertex,
   insertPrimitiveVertex,
+  moveToken as moveTokenCore,
   NEW_LOCATION_NAME,
   renameMap,
   renameMarker,
@@ -43,14 +49,18 @@ import {
   restoreMarkerFromRecord,
   restorePrimitiveToMap,
   rotatePrimitive,
+  setLegendTypeIcon,
   setMapFog,
   setMapGrid,
   setMapScale,
   setMapView,
+  setMarkerIcon,
   setMarkerKind,
   setMarkerPlayerVisible,
   updateLegendType,
   updatePrimitive,
+  updateToken as updateTokenCore,
+  updateTokenState as updateTokenStateCore,
   ValidationError,
   type LegendTypePatch,
   type PrimitivePatch,
@@ -85,6 +95,12 @@ import type {
   Vec2,
 } from "../core/types";
 import { snapDeltaToGrid, snapPointToGrid } from "../core/grid";
+import {
+  loadTokenLibrary,
+  saveTokenLibrary,
+  type TokenSpec,
+  type TokenStateDef,
+} from "../core/tokens";
 import { deriveSeed } from "../core/generation/structure/rng";
 import {
   countHiddenTiles,
@@ -199,6 +215,7 @@ function sanitize(
   activeMapId: MapId,
   selectedEntityId: EntityId | null,
   selectedPrimitiveIds: EntityId[],
+  selectedTokenId: EntityId | null,
 ) {
   const active = project.maps[activeMapId] ? activeMapId : project.rootMapId;
   let selected = selectedEntityId;
@@ -217,7 +234,17 @@ function sanitize(
       );
     }
   }
-  return { activeMapId: active, selectedEntityId: selected, selectedPrimitiveIds: selectedPrimitives };
+  let selectedToken = selectedTokenId;
+  if (selectedToken) {
+    const map = project.maps[active];
+    if (!map || !(map.tokens ?? []).some((t) => t.id === selectedToken)) selectedToken = null;
+  }
+  return {
+    activeMapId: active,
+    selectedEntityId: selected,
+    selectedPrimitiveIds: selectedPrimitives,
+    selectedTokenId: selectedToken,
+  };
 }
 
 function positionDescription(history: ProjectHistory): string {
@@ -378,6 +405,31 @@ export interface AppState {
   fogInvert: () => void;
   fogHiddenCountForConfirm: (reveal: boolean) => number;
 
+  /* Токены и иконки (итерация 10) */
+  /** База токенов (localStorage): спеки процедурных образов. */
+  tokenList: TokenSpec[];
+  refreshTokens: () => void;
+  saveToken: (spec: TokenSpec) => void;
+  deleteTokenSpec: (id: string) => void;
+  /** Выбранный на карте токен. */
+  selectedTokenId: EntityId | null;
+  selectToken: (id: EntityId | null) => void;
+  /** Режим постановки токена из базы: клики на холсте ставят экземпляры. */
+  tokenPlacement: { spec: TokenSpec } | null;
+  startTokenPlacement: (spec: TokenSpec) => void;
+  cancelTokenPlacement: () => void;
+  addTokenAt: (x: number, y: number) => void;
+  moveTokenTo: (tokenId: EntityId, x: number, y: number) => void;
+  updateTokenProps: (tokenId: EntityId, patch: import("../core/project").TokenPatch) => void;
+  deleteTokenById: (tokenId: EntityId) => void;
+  duplicateTokenById: (tokenId: EntityId) => void;
+  squadTokensById: (tokenId: EntityId) => void;
+  createTokenState: (state: TokenStateDef) => void;
+  changeTokenState: (stateId: string, patch: Partial<Omit<TokenStateDef, "id">>) => void;
+  removeTokenState: (stateId: string) => void;
+  setLegendTypeIconById: (typeId: string, iconId: string | undefined) => void;
+  setMarkerIconById: (mapId: MapId, entityId: EntityId, iconId: string | undefined) => void;
+
   /* Сетка, рулетка, баттл-сцены (итерация 9) */
   /** Сетка активной карты. */
   setGrid: (mapId: MapId, grid: GridSettings | undefined) => void;
@@ -449,14 +501,14 @@ export interface AppState {
 export const useAppStore = create<AppState>()((set, get) => {
   /** Применяет новое состояние проекта и пишет запись в журнал. */
   const applyNow = (next: Project, meta: EntryInput, status?: string) => {
-    const { project, activeMapId, selectedEntityId, selectedPrimitiveIds, history } = get();
+    const { project, activeMapId, selectedEntityId, selectedPrimitiveIds, selectedTokenId, history } = get();
     if (next === project) return;
     const entry = makeEntry(meta, next);
     const newHistory = record(history, entry);
     set({
       project: next,
       history: newHistory,
-      ...sanitize(next, activeMapId, selectedEntityId, selectedPrimitiveIds),
+      ...sanitize(next, activeMapId, selectedEntityId, selectedPrimitiveIds, selectedTokenId),
       ...(status !== undefined ? { status } : null),
     });
   };
@@ -600,10 +652,11 @@ export const useAppStore = create<AppState>()((set, get) => {
 
     setTool: (tool) => {
       set({ tool, labelDraft: null });
-      // Рулетка и незавершённая конвертация — сессионные режимы:
-      // при смене инструмента сбрасываются.
+      // Рулетка, постановка токенов и незавершённая конвертация — сессионные
+      // режимы: при смене инструмента сбрасываются.
       if (tool !== "ruler") set({ rulerPoints: [] });
       if (tool !== "battle") set({ battleRegionRect: null, battleRegionPreview: null });
+      set({ tokenPlacement: null });
       set({
         status:
           tool === "add-location"
@@ -693,11 +746,275 @@ export const useAppStore = create<AppState>()((set, get) => {
 
     cancelBattleConversion: () => set({ battleRegionRect: null, battleRegionPreview: null }),
 
-    selectEntity: (id) => set({ selectedEntityId: id, selectedPrimitiveIds: [] }),
+    /* ---- Токены и иконки (итерация 10) ---- */
 
-    selectPrimitive: (id) => set({ selectedPrimitiveIds: id ? [id] : [], selectedEntityId: null }),
+    tokenList: loadTokenLibrary(),
+    refreshTokens: () => set({ tokenList: loadTokenLibrary() }),
 
-    selectPrimitives: (ids) => set({ selectedPrimitiveIds: ids, selectedEntityId: null }),
+    saveToken: (spec) => {
+      const { tokenList } = get();
+      const idx = tokenList.findIndex((t) => t.id === spec.id);
+      const next =
+        idx >= 0
+          ? tokenList.map((t, i) => (i === idx ? { ...spec, order: t.order } : t))
+          : [...tokenList, { ...spec, order: tokenList.length }];
+      saveTokenLibrary(next);
+      set({ tokenList: next });
+    },
+
+    deleteTokenSpec: (id) => {
+      const { tokenList } = get();
+      const next = tokenList.filter((t) => t.id !== id);
+      saveTokenLibrary(next);
+      set({ tokenList: next, status: "Токен удалён из базы. Уже поставленные на карты копии сохранены" });
+    },
+
+    selectedTokenId: null,
+    selectToken: (id) =>
+      set({ selectedTokenId: id, ...(id ? { selectedEntityId: null, selectedPrimitiveIds: [] } : null) }),
+
+    tokenPlacement: null,
+    startTokenPlacement: (spec) =>
+      set({
+        tokenPlacement: { spec },
+        selectedTokenId: null,
+        status: `Постановка «${spec.name}»: кликайте по холсту, Esc — закончить`,
+      }),
+    cancelTokenPlacement: () => set({ tokenPlacement: null }),
+
+    addTokenAt: (x, y) => {
+      const { project, activeMapId, tokenPlacement } = get();
+      if (!tokenPlacement) return;
+      const map = project.maps[activeMapId];
+      if (!map) return;
+      const grid = map.grid;
+      const p = grid?.enabled && grid.snap ? snapPointToGrid(grid, { x, y }) : { x, y };
+      try {
+        const result = addTokenCore(project, activeMapId, tokenPlacement.spec, p.x, p.y);
+        withBranchGuard(() => {
+          applyNow(
+            result.project,
+            {
+              operationType: "token.created",
+              description: `Токен «${tokenPlacement.spec.name}» поставлен на карту`,
+              mapId: activeMapId,
+              entityId: result.tokenId,
+            },
+            `Токен «${tokenPlacement.spec.name}» поставлен (Esc — закончить постановку)`,
+          );
+          set({ selectedTokenId: result.tokenId });
+        });
+      } catch (e) {
+        set({ status: e instanceof Error ? e.message : "Не удалось поставить токен" });
+      }
+    },
+
+    moveTokenTo: (tokenId, x, y) => {
+      const { project, activeMapId } = get();
+      const map = project.maps[activeMapId];
+      const token = map && (map.tokens ?? []).find((t) => t.id === tokenId);
+      if (!map || !token) return;
+      const grid = map.grid;
+      const p = grid?.enabled && grid.snap ? snapPointToGrid(grid, { x, y }) : { x, y };
+      try {
+        apply(
+          moveTokenCore(project, activeMapId, tokenId, p.x, p.y),
+          {
+            operationType: "token.moved",
+            description: `Токен «${token.name}» перемещён`,
+            mapId: activeMapId,
+            entityId: tokenId,
+          },
+        );
+      } catch (e) {
+        set({ status: e instanceof Error ? e.message : "Не удалось переместить токен" });
+      }
+    },
+
+    updateTokenProps: (tokenId, patch) => {
+      const { project, activeMapId } = get();
+      const map = project.maps[activeMapId];
+      const token = map && (map.tokens ?? []).find((t) => t.id === tokenId);
+      if (!map || !token) return;
+      try {
+        apply(
+          updateTokenCore(project, activeMapId, tokenId, patch),
+          {
+            operationType: "token.updated",
+            description: `Токен «${token.name}» изменён`,
+            mapId: activeMapId,
+            entityId: tokenId,
+          },
+        );
+      } catch (e) {
+        set({ status: e instanceof Error ? e.message : "Не удалось изменить токен" });
+      }
+    },
+
+    deleteTokenById: (tokenId) => {
+      const { project, activeMapId } = get();
+      const map = project.maps[activeMapId];
+      const token = map && (map.tokens ?? []).find((t) => t.id === tokenId);
+      if (!map || !token) return;
+      try {
+        apply(
+          deleteTokenCore(project, activeMapId, tokenId),
+          {
+            operationType: "token.deleted",
+            description: `Токен «${token.name}» удалён с карты`,
+            mapId: activeMapId,
+            entityId: tokenId,
+          },
+          `Токен «${token.name}» удалён`,
+        );
+      } catch (e) {
+        set({ status: e instanceof Error ? e.message : "Не удалось удалить токен" });
+      }
+    },
+
+    duplicateTokenById: (tokenId) => {
+      const { project, activeMapId } = get();
+      const map = project.maps[activeMapId];
+      const token = map && (map.tokens ?? []).find((t) => t.id === tokenId);
+      if (!map || !token) return;
+      const step = map.grid?.size ?? 40;
+      const result = insertTokenCopy(project, activeMapId, tokenId, { x: step, y: step });
+      withBranchGuard(() => {
+        applyNow(
+          result.project,
+          {
+            operationType: "token.created",
+            description: `Токен «${token.name}» продублирован`,
+            mapId: activeMapId,
+            entityId: result.tokenId,
+          },
+          "Токен продублирован",
+        );
+        set({ selectedTokenId: result.tokenId });
+      });
+    },
+
+    squadTokensById: (tokenId) => {
+      const { project, activeMapId } = get();
+      const map = project.maps[activeMapId];
+      const token = map && (map.tokens ?? []).find((t) => t.id === tokenId);
+      if (!map || !token) return;
+      const step = map.grid?.size ?? 40;
+      // Отряд ×4: оригинал + три копии квадратом 2×2.
+      const offsets = [
+        { x: step, y: 0 },
+        { x: 0, y: step },
+        { x: step, y: step },
+      ];
+      try {
+        let current = project;
+        let lastId: EntityId = tokenId;
+        for (const off of offsets) {
+          const r = insertTokenCopy(current, activeMapId, lastId === tokenId ? tokenId : lastId, off);
+          current = r.project;
+          lastId = r.tokenId;
+        }
+        withBranchGuard(() => {
+          applyNow(
+            current,
+            {
+              operationType: "token.created",
+              description: `Из токена «${token.name}» собран отряд ×4`,
+              mapId: activeMapId,
+              entityId: tokenId,
+            },
+            "Отряд ×4 создан",
+          );
+        });
+      } catch (e) {
+        set({ status: e instanceof Error ? e.message : "Не удалось собрать отряд" });
+      }
+    },
+
+    createTokenState: (state) => {
+      const { project } = get();
+      try {
+        apply(
+          addTokenStateCore(project, state),
+          { operationType: "tokenState.changed", description: `Состояние «${state.name}» добавлено` },
+          `Состояние «${state.name}» добавлено`,
+        );
+      } catch (e) {
+        set({ status: e instanceof Error ? e.message : "Не удалось добавить состояние" });
+      }
+    },
+
+    changeTokenState: (stateId, patch) => {
+      const { project } = get();
+      const state = (project.tokenStates ?? []).find((s) => s.id === stateId);
+      if (!state) return;
+      try {
+        apply(
+          updateTokenStateCore(project, stateId, patch),
+          {
+            operationType: "tokenState.changed",
+            description: `Состояние «${state.name}» изменено`,
+            coalesceKey: `tokenState:${stateId}`,
+          },
+        );
+      } catch (e) {
+        set({ status: e instanceof Error ? e.message : "Не удалось изменить состояние" });
+      }
+    },
+
+    removeTokenState: (stateId) => {
+      const { project } = get();
+      const state = (project.tokenStates ?? []).find((s) => s.id === stateId);
+      if (!state) return;
+      try {
+        apply(
+          deleteTokenStateCore(project, stateId),
+          { operationType: "tokenState.changed", description: `Состояние «${state.name}» удалено` },
+          `Состояние «${state.name}» удалено. Токены вернутся к «Стоит»`,
+        );
+      } catch (e) {
+        set({ status: e instanceof Error ? e.message : "Не удалось удалить состояние" });
+      }
+    },
+
+    setLegendTypeIconById: (typeId, iconId) => {
+      const { project } = get();
+      const type = legendTypeById(project, typeId);
+      if (!type) return;
+      apply(
+        setLegendTypeIcon(project, typeId, iconId),
+        {
+          operationType: "legend.updated",
+          description: `Иконка типа «${type.name}» ${iconId ? "назначена" : "снята"}`,
+          coalesceKey: `legend:${typeId}`,
+        },
+      );
+    },
+
+    setMarkerIconById: (mapId, entityId, iconId) => {
+      const { project } = get();
+      const map = project.maps[mapId];
+      const entity = map?.entities.find((e) => e.id === entityId);
+      if (!map || !entity) return;
+      apply(
+        setMarkerIcon(project, mapId, entityId, iconId),
+        {
+          operationType: "marker.icon",
+          description: `Иконка маркера «${entity.label}» ${iconId ? "назначена" : "снята"}`,
+          mapId,
+          entityId,
+        },
+      );
+    },
+
+    selectEntity: (id) =>
+      set({ selectedEntityId: id, selectedPrimitiveIds: [], ...(id ? { selectedTokenId: null } : null) }),
+
+    selectPrimitive: (id) =>
+      set({ selectedPrimitiveIds: id ? [id] : [], selectedEntityId: null, ...(id ? { selectedTokenId: null } : null) }),
+
+    selectPrimitives: (ids) =>
+      set({ selectedPrimitiveIds: ids, selectedEntityId: null, ...(ids.length > 0 ? { selectedTokenId: null } : null) }),
 
     togglePrimitiveSelection: (id) => {
       const current = get().selectedPrimitiveIds;
@@ -706,10 +1023,11 @@ export const useAppStore = create<AppState>()((set, get) => {
           ? current.filter((x) => x !== id)
           : [...current, id],
         selectedEntityId: null,
+        selectedTokenId: null,
       });
     },
 
-    clearSelection: () => set({ selectedEntityId: null, selectedPrimitiveIds: [] }),
+    clearSelection: () => set({ selectedEntityId: null, selectedPrimitiveIds: [], selectedTokenId: null }),
 
     copySelectedPrimitive: () => {
       const { project, activeMapId, selectedPrimitiveIds } = get();
@@ -1294,6 +1612,8 @@ export const useAppStore = create<AppState>()((set, get) => {
         rulerPoints: [],
         battleRegionRect: null,
         battleRegionPreview: null,
+        selectedTokenId: null,
+        tokenPlacement: null,
         status: `Открыта карта «${project.maps[id].name}»`,
       });
     },
@@ -2028,7 +2348,7 @@ export const useAppStore = create<AppState>()((set, get) => {
     },
 
     undoChange: () => {
-      const { project, history, activeMapId, selectedEntityId, selectedPrimitiveIds } = get();
+      const { project, history, activeMapId, selectedEntityId, selectedPrimitiveIds, selectedTokenId } = get();
       const step = undo(history);
       if (!step) {
         set({ status: "Отменять нечего" });
@@ -2038,13 +2358,13 @@ export const useAppStore = create<AppState>()((set, get) => {
       set({
         project: step.project,
         history: step.history,
-        ...sanitize(step.project, activeMapId, selectedEntityId, selectedPrimitiveIds),
+        ...sanitize(step.project, activeMapId, selectedEntityId, selectedPrimitiveIds, selectedTokenId),
         status: `Отменено. Текущая запись: ${positionDescription(step.history)}`,
       });
     },
 
     redoChange: () => {
-      const { project, history, activeMapId, selectedEntityId, selectedPrimitiveIds } = get();
+      const { project, history, activeMapId, selectedEntityId, selectedPrimitiveIds, selectedTokenId } = get();
       const step = redo(history);
       if (!step) {
         set({ status: "Повторять нечего" });
@@ -2054,13 +2374,13 @@ export const useAppStore = create<AppState>()((set, get) => {
       set({
         project: step.project,
         history: step.history,
-        ...sanitize(step.project, activeMapId, selectedEntityId, selectedPrimitiveIds),
+        ...sanitize(step.project, activeMapId, selectedEntityId, selectedPrimitiveIds, selectedTokenId),
         status: `Повторено. Текущая запись: ${positionDescription(step.history)}`,
       });
     },
 
     jumpToHistory: (index) => {
-      const { project, history, activeMapId, selectedEntityId, selectedPrimitiveIds } = get();
+      const { project, history, activeMapId, selectedEntityId, selectedPrimitiveIds, selectedTokenId } = get();
       if (index === history.position) return;
       const step = jumpTo(history, index);
       if (step.project === project) {
@@ -2070,7 +2390,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       set({
         project: step.project,
         history: step.history,
-        ...sanitize(step.project, activeMapId, selectedEntityId, selectedPrimitiveIds),
+        ...sanitize(step.project, activeMapId, selectedEntityId, selectedPrimitiveIds, selectedTokenId),
         status: `Текущая запись: ${positionDescription(step.history)}`,
       });
     },
@@ -2133,7 +2453,7 @@ export const useAppStore = create<AppState>()((set, get) => {
             ),
           );
         })();
-        const clean = sanitize(project, project.rootMapId, null, []);
+        const clean = sanitize(project, project.rootMapId, null, [], null);
         set({
           project,
           projectPath: path,
@@ -2225,7 +2545,7 @@ function emitPlayerFeed(immediate = false): void {
     const payload: PlayerFeedPayload = {
       mapId: map.id,
       mapName: map.name,
-      projection: projectForPlayer(map),
+      projection: projectForPlayer(map, project.tokenStates),
       legend: project.legend,
       camera: generationViewport
         ? {

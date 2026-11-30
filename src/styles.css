@@ -1248,3 +1248,106 @@ input[type="checkbox"] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- База токенов (итерация 10) ---------- */
+
+.tokens-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 12px 10px;
+}
+
+.tokens-toolbar input,
+.tokens-toolbar select {
+  width: 100%;
+}
+
+.tokens-empty {
+  padding: 18px 14px;
+  color: rgba(215, 217, 224, 0.55);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.tokens-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 8px 12px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.tokens-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.tokens-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.tokens-row.active {
+  background: rgba(79, 140, 255, 0.16);
+}
+
+.tokens-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.tokens-row-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.token-composer {
+  padding: 14px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.token-composer-preview {
+  display: flex;
+  justify-content: center;
+  padding: 8px;
+  background: rgba(13, 14, 18, 0.5);
+  border-radius: 8px;
+}
+
+.token-composer .field label {
+  display: block;
+  font-size: 12px;
+  color: rgba(215, 217, 224, 0.7);
+  margin-bottom: 3px;
+}
+
+.seed-row {
+  display: flex;
+  gap: 6px;
+}
+
+.seed-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.row.wrap {
+  flex-wrap: wrap;
+}
+
+button.mini.active {
+  background: rgba(79, 140, 255, 0.3);
+  border-color: #4f8cff;
+}

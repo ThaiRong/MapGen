@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { countChildren, legendTypeById } from "../core/project";
+import { catalogIcons, GLYPH_NAMES, MOUNT_NAMES } from "../core/icons";
 import type { GridSettings, LegendShape, MapScale } from "../core/types";
 import {
   useAppStore,
@@ -8,6 +9,8 @@ import {
   useSelectedPrimitives,
 } from "../state/store";
 import ConfirmDialog from "./ConfirmDialog";
+import IconPreview from "./IconPreview";
+import TokenPreview from "./TokenPreview";
 
 const SHAPE_NAME: Record<LegendShape, string> = {
   point: "точка",
@@ -19,6 +22,17 @@ const SHAPE_NAME: Record<LegendShape, string> = {
 export default function Inspector() {
   const marker = useSelectedMarker();
   const primitives = useSelectedPrimitives();
+  const token = useAppStore((s) => {
+    const map = s.project.maps[s.activeMapId];
+    return (map?.tokens ?? []).find((t) => t.id === s.selectedTokenId) ?? null;
+  });
+  if (token) {
+    return (
+      <div className="inspector">
+        <TokenInspector key={token.id} tokenId={token.id} />
+      </div>
+    );
+  }
   if (marker) {
     return (
       <div className="inspector">
@@ -360,6 +374,7 @@ function MarkerInspector() {
   const openLocationGeneration = useAppStore((s) => s.openLocationGeneration);
   const deleteSelectedMarker = useAppStore((s) => s.deleteSelectedMarker);
   const setMarkerKindById = useAppStore((s) => s.setMarkerKindById);
+  const setMarkerIconById = useAppStore((s) => s.setMarkerIconById);
   const setMarkerPlayerVisibleById = useAppStore((s) => s.setMarkerPlayerVisibleById);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const labelRef = useRef<HTMLInputElement>(null);
@@ -410,6 +425,24 @@ function MarkerInspector() {
           </div>
         </div>
       )}
+      <div className="field">
+        <label>Иконка (библиотека иконок)</label>
+        <div className="row">
+          <IconPreview iconId={marker.iconId} size={26} />
+          <select
+            className="select"
+            value={marker.iconId ?? ""}
+            onChange={(e) => setMarkerIconById(activeMapId, marker.id, e.target.value || undefined)}
+          >
+            <option value="">— без иконки —</option>
+            {catalogIcons().map((i) => (
+              <option key={i.id} value={i.id}>
+                {GLYPH_NAMES[i.glyph]} · {MOUNT_NAMES[i.mount]}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
       <div className="field">
         <label>ID маркера</label>
         <div className="value">{marker.id}</div>
@@ -712,6 +745,196 @@ function PrimitiveInspector() {
         onConfirm={() => {
           setConfirmDelete(false);
           deletePrimitiveById(activeMapId, primitive.id);
+        }}
+        onCancel={() => setConfirmDelete(false)}
+      />
+    </>
+  );
+}
+
+/* ---------- Токены (итерация 10.5) ---------- */
+
+function TokenInspector({ tokenId }: { tokenId: string }) {
+  const token = useAppStore((s) => {
+    const map = s.project.maps[s.activeMapId];
+    return (map?.tokens ?? []).find((t) => t.id === tokenId) ?? null;
+  });
+  const states = useAppStore((s) => s.project.tokenStates ?? []);
+  const updateTokenProps = useAppStore((s) => s.updateTokenProps);
+  const deleteTokenById = useAppStore((s) => s.deleteTokenById);
+  const duplicateTokenById = useAppStore((s) => s.duplicateTokenById);
+  const squadTokensById = useAppStore((s) => s.squadTokensById);
+  const createTokenState = useAppStore((s) => s.createTokenState);
+  const removeTokenState = useAppStore((s) => s.removeTokenState);
+  const clearSelection = useAppStore((s) => s.clearSelection);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [newStateName, setNewStateName] = useState("");
+
+  if (!token) return null;
+  const baseIds = new Set(["stand", "lie", "dead"]);
+
+  const addState = () => {
+    const name = newStateName.trim();
+    if (!name) return;
+    createTokenState({
+      id: crypto.randomUUID(),
+      name,
+      rotation: 0,
+      grayscale: false,
+    });
+    setNewStateName("");
+  };
+
+  return (
+    <>
+      <h2>Токен</h2>
+      <div className="field">
+        <TokenPreview spec={token.spec} size={64} />
+      </div>
+      <div className="field">
+        <label>Название</label>
+        <input
+          key={`${token.id}:${token.name}`}
+          type="text"
+          defaultValue={token.name}
+          onBlur={(e) => updateTokenProps(token.id, { name: e.target.value })}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+          }}
+        />
+      </div>
+
+      <div className="field">
+        <label>Состояние (быстрая смена)</label>
+        <div className="row wrap">
+          {states.map((st) => (
+            <button
+              key={st.id}
+              className={`mini${token.stateId === st.id ? " active" : ""}`}
+              onClick={() => updateTokenProps(token.id, { stateId: st.id })}
+            >
+              {st.name}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="field">
+        <label>Поворот: {Math.round(token.rotation)}°</label>
+        <div className="row">
+          <input
+            type="range"
+            min={-180}
+            max={180}
+            step={5}
+            value={token.rotation}
+            onChange={(e) => updateTokenProps(token.id, { rotation: Number(e.target.value) })}
+          />
+          <button className="mini" title="Повернуть на 90°" onClick={() => updateTokenProps(token.id, { rotation: token.rotation + 90 })}>
+            ⟳ 90°
+          </button>
+        </div>
+      </div>
+
+      <div className="field">
+        <label>Размер в клетках</label>
+        <input
+          key={`${token.id}:size:${token.sizeCells}`}
+          type="number"
+          min={0.5}
+          max={20}
+          step={0.5}
+          defaultValue={token.sizeCells}
+          onBlur={(e) => {
+            const v = Number(e.target.value);
+            if (Number.isFinite(v) && v > 0) updateTokenProps(token.id, { sizeCells: v });
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+          }}
+        />
+      </div>
+
+      <div className="field">
+        <label>
+          <input
+            type="checkbox"
+            checked={token.playerVisible !== false}
+            onChange={(e) => updateTokenProps(token.id, { playerVisible: e.target.checked })}
+          />{" "}
+          Показывать игрокам
+        </label>
+        {token.playerVisible === false && (
+          <div className="hint">Скрыт от игроков: в окно игрока не передаётся вовсе.</div>
+        )}
+      </div>
+
+      <div className="field">
+        <label>
+          <input
+            type="checkbox"
+            checked={token.locked}
+            onChange={(e) => updateTokenProps(token.id, { locked: e.target.checked })}
+          />{" "}
+          Заблокировать (не перемещать и не удалять)
+        </label>
+      </div>
+
+      <div className="buttons">
+        <button onClick={() => duplicateTokenById(token.id)}>Дублировать</button>
+        <button title="Оригинал + 3 копии квадратом" onClick={() => squadTokensById(token.id)}>
+          Отряд ×4
+        </button>
+        <button className="danger" disabled={token.locked} onClick={() => setConfirmDelete(true)}>
+          Удалить токен
+        </button>
+      </div>
+
+      <h2>Свои состояния</h2>
+      <div className="hint">
+        Состояния — детерминированные трансформации базового образа (поворот, оттенок,
+        обесцвечивание, бейдж), а не новые генерации.
+      </div>
+      <div className="row">
+        <input
+          type="text"
+          placeholder="Новое состояние (например: оглушён)"
+          value={newStateName}
+          onChange={(e) => setNewStateName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") addState();
+          }}
+        />
+        <button className="mini" onClick={addState} disabled={!newStateName.trim()}>
+          Добавить
+        </button>
+      </div>
+      {states
+        .filter((st) => !baseIds.has(st.id))
+        .map((st) => (
+          <div className="row" key={st.id} style={{ marginTop: 4 }}>
+            <span className="value" style={{ flex: 1 }}>
+              {st.name}
+            </span>
+            <button className="mini" onClick={() => removeTokenState(st.id)}>
+              Удалить
+            </button>
+          </div>
+        ))}
+
+      <div className="buttons" style={{ marginTop: 8 }}>
+        <button onClick={clearSelection}>Снять выделение (Esc)</button>
+      </div>
+
+      <ConfirmDialog
+        open={confirmDelete}
+        title="Удалить токен с карты?"
+        message={`Токен «${token.name}» будет удалён с карты. Отмена — Ctrl+Z, запись в журнале.`}
+        confirmLabel="Удалить токен"
+        danger
+        onConfirm={() => {
+          setConfirmDelete(false);
+          deleteTokenById(token.id);
         }}
         onCancel={() => setConfirmDelete(false)}
       />

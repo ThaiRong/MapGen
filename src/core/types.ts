@@ -18,6 +18,8 @@ export interface Project {
   activeProfileId?: string;
   /** Встроенная копия применённого профиля — самодостаточность проекта. */
   profileSnapshot?: SettingProfile;
+  /** Состояния токенов (итерация 10): базовые + пользовательские. */
+  tokenStates?: import("./tokens").TokenStateDef[];
   createdAt: string;
   updatedAt: string;
 }
@@ -78,6 +80,8 @@ export interface MapNode {
   entities: Entity[];
   /** Нарисованные вручную примитивы (итерация 2). */
   primitives: Primitive[];
+  /** Токены баттл-сцен (итерация 10). Миграция: отсутствие = []. */
+  tokens?: import("./tokens").TokenEntity[];
   /** Туман войны: три независимые маски (итерация 7). */
   fog?: FogState;
   /** Последнее применение генерации на этой карте (итерация 3/4). */
@@ -127,6 +131,8 @@ export interface LocationLinkEntity {
   generationId?: string;
   /** Вид локации из профиля, необязательно (итерация 5). */
   kindId?: string;
+  /** Иконка из библиотеки (итерация 10.1, id вида "g3.m1"). */
+  iconId?: string;
   /** Флаг «показывать игрокам» (итерация 7/8); по умолчанию true. */
   playerVisible?: boolean;
   createdAt: string;
@@ -373,6 +379,8 @@ export interface LegendType {
   /** Базовые типы защищены: нельзя менять форму, можно удалить только
    *  при ненулевом остаточном покрытии формы (см. core/project.ts). */
   isBuiltin: boolean;
+  /** Иконка из библиотеки (итерация 10.1, id вида "g3.m1"). */
+  iconId?: string;
   createdAt: string;
   updatedAt: string;
 }

@@ -9,6 +9,8 @@
  */
 
 import { fogHidesPoint } from "./fog";
+import { defaultTokenStates } from "./tokens";
+import type { TokenEntity, TokenStateDef } from "./tokens";
 import type { FogCategory, MapNode, Primitive } from "./types";
 
 /** Категория тумана для вида примитива. */
@@ -37,18 +39,41 @@ export function markerVisibleToPlayer(map: MapNode, x: number, y: number, player
   return !fogHidesPoint(map.fog, FOG_CATEGORY_MARKERS, x, y);
 }
 
+/** Виден ли токен игроку: туман «интерактивные» + флаг (итерация 10). */
+export function tokenVisibleToPlayer(map: MapNode, token: TokenEntity): boolean {
+  return markerVisibleToPlayer(map, token.x, token.y, token.playerVisible);
+}
+
+/** Токен в проекции: полная информация для рендера, без служебных полей. */
+export interface PlayerToken {
+  id: string;
+  x: number;
+  y: number;
+  name: string;
+  spec: TokenEntity["spec"];
+  stateId: string;
+  rotation: number;
+  sizeCells: number;
+  /** Диаметр основания в мировых единицах (размер × клетка сетки). */
+  worldDiameter: number;
+  state: TokenStateDef | undefined;
+}
+
 export interface PlayerProjection {
   id: string;
   name: string;
   primitives: Primitive[];
   markers: { id: string; x: number; y: number; label: string; targetMapId: string }[];
+  tokens: PlayerToken[];
 }
 
 /**
  * Строит проекцию карты для игрока: только раскрытые туманом и явно
  * разрешённые сущности. Заметки (note) в проекцию не входят вовсе.
+ * Состояния токенов передаются с проектом: без них — только базовые.
  */
-export function projectForPlayer(map: MapNode): PlayerProjection {
+export function projectForPlayer(map: MapNode, tokenStates: TokenStateDef[] = defaultTokenStates()): PlayerProjection {
+  const stateById = new Map<string, TokenStateDef>(tokenStates.map((s) => [s.id, s]));
   return {
     id: map.id,
     name: map.name,
@@ -56,5 +81,19 @@ export function projectForPlayer(map: MapNode): PlayerProjection {
     markers: map.entities
       .filter((e) => markerVisibleToPlayer(map, e.x, e.y, e.playerVisible))
       .map((e) => ({ id: e.id, x: e.x, y: e.y, label: e.label, targetMapId: e.targetMapId })),
+    tokens: (map.tokens ?? [])
+      .filter((t) => tokenVisibleToPlayer(map, t))
+      .map((t) => ({
+        id: t.id,
+        x: t.x,
+        y: t.y,
+        name: t.name,
+        spec: t.spec,
+        stateId: t.stateId,
+        rotation: t.rotation,
+        sizeCells: t.sizeCells,
+        worldDiameter: t.sizeCells * (map.grid?.size ?? 40),
+        state: stateById.get(t.stateId),
+      })),
   };
 }

@@ -1,6 +1,8 @@
 import { countLegendTypeUsage } from "../core/project";
+import { catalogIcons, GLYPH_NAMES, MOUNT_NAMES } from "../core/icons";
 import type { LegendShape } from "../core/types";
 import { useAppStore, type Tool } from "../state/store";
+import IconPreview from "./IconPreview";
 
 const SHAPE_OPTIONS: { value: LegendShape; label: string }[] = [
   { value: "point", label: "Точка" },
@@ -54,6 +56,7 @@ export default function LegendPanel() {
             title={type.isBuiltin ? "Базовый тип" : "Пользовательский тип"}
           >
             <span className="legend-swatch" style={{ background: type.color }} />
+            {type.iconId && <IconPreview iconId={type.iconId} size={18} color={type.color} />}
             <span className="legend-name">
               {type.name}
               {type.category ? <span className="legend-cat"> · {type.category}</span> : null}
@@ -101,6 +104,7 @@ function LegendTypeEditorBody({
   const type = useAppStore((s) => s.project.legend.find((t) => t.id === typeId));
   const updateLegendTypeProps = useAppStore((s) => s.updateLegendTypeProps);
   const deleteLegendTypeById = useAppStore((s) => s.deleteLegendTypeById);
+  const setLegendTypeIconById = useAppStore((s) => s.setLegendTypeIconById);
   if (!type) return null;
 
   const deleteReason =
@@ -152,6 +156,24 @@ function LegendTypeEditorBody({
             </option>
           ))}
         </select>
+      </div>
+      <div className="field">
+        <label>Иконка (библиотека иконок)</label>
+        <div className="row">
+          <IconPreview iconId={type.iconId} size={26} color={type.color} />
+          <select
+            className="select"
+            value={type.iconId ?? ""}
+            onChange={(e) => setLegendTypeIconById(type.id, e.target.value || undefined)}
+          >
+            <option value="">— без иконки —</option>
+            {catalogIcons().map((i) => (
+              <option key={i.id} value={i.id}>
+                {GLYPH_NAMES[i.glyph]} · {MOUNT_NAMES[i.mount]}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
       <div className="field-row">
         <div className="field">

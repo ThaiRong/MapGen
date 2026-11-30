@@ -117,6 +117,11 @@ export default function App() {
           s.rulerClear();
           return;
         }
+        if (s.tokenPlacement) {
+          e.preventDefault();
+          s.cancelTokenPlacement();
+          return;
+        }
         if (s.labelDraft) {
           e.preventDefault();
           s.cancelLabelDraft();
@@ -143,6 +148,11 @@ export default function App() {
         if (s.selectedPrimitiveIds.length > 0) {
           e.preventDefault();
           s.deleteSelectedPrimitives();
+          return;
+        }
+        if (s.selectedTokenId) {
+          e.preventDefault();
+          s.deleteTokenById(s.selectedTokenId);
           return;
         }
         if (s.selectedEntityId) {

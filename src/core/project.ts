@@ -25,6 +25,14 @@ import { generate } from "./generation/generate";
 import { generateStructure } from "./generation/structure/generateStructure";
 import { emptyFog } from "./fog";
 import { defaultGridSettings, tryValidateGrid } from "./grid";
+import { tryValidateIconId } from "./icons";
+import {
+  normalizeTokenStates,
+  tryValidateTokenEntity,
+  type TokenEntity,
+  type TokenSpec,
+  type TokenStateDef,
+} from "./tokens";
 import { nameFor, validateSettingProfile } from "./profiles";
 
 export class ValidationError extends Error {
@@ -586,6 +594,215 @@ export function convertRegionToBattleMap(
     copiedPrimitives: copiedPrimitives.length,
     copiedMarkers: copiedMarkers.length,
   };
+}
+
+/* ---------- Токены (итерация 10) ---------- */
+
+function tokensOf(map: MapNode): TokenEntity[] {
+  return map.tokens ?? [];
+}
+
+function replaceToken(
+  project: Project,
+  mapId: MapId,
+  tokens: TokenEntity[],
+): Project {
+  const map = project.maps[mapId];
+  if (!map) throw new Error("Карта не найдена");
+  return touch({
+    ...project,
+    maps: { ...project.maps, [mapId]: { ...map, tokens, updatedAt: now() } },
+  });
+}
+
+export interface AddTokenResult {
+  project: Project;
+  tokenId: EntityId;
+}
+
+/** Постановка токена на карту. Спека копируется в сущность (снапшот). */
+export function addToken(
+  project: Project,
+  mapId: MapId,
+  spec: TokenSpec,
+  x: number,
+  y: number,
+): AddTokenResult {
+  const map = project.maps[mapId];
+  if (!map) throw new Error("Карта не найдена");
+  const ts = now();
+  const token: TokenEntity = {
+    id: newId(),
+    kind: "token",
+    name: spec.name,
+    spec: { ...spec, palette: { ...spec.palette } },
+    stateId: "stand",
+    x,
+    y,
+    rotation: 0,
+    sizeCells: 1,
+    locked: false,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  return {
+    project: replaceToken(project, mapId, [...tokensOf(map), token]),
+    tokenId: token.id,
+  };
+}
+
+export function moveToken(
+  project: Project,
+  mapId: MapId,
+  tokenId: EntityId,
+  x: number,
+  y: number,
+): Project {
+  const map = project.maps[mapId];
+  const token = map && tokensOf(map).find((t) => t.id === tokenId);
+  if (!map || !token) throw new Error("Токен не найден");
+  if (token.locked) throw new Error("Токен заблокирован");
+  return replaceToken(
+    project,
+    mapId,
+    tokensOf(map).map((t) => (t.id === tokenId ? { ...t, x, y, updatedAt: now() } : t)),
+  );
+}
+
+export type TokenPatch = Partial<
+  Pick<TokenEntity, "name" | "stateId" | "rotation" | "sizeCells" | "playerVisible" | "locked">
+>;
+
+export function updateToken(
+  project: Project,
+  mapId: MapId,
+  tokenId: EntityId,
+  patch: TokenPatch,
+): Project {
+  const map = project.maps[mapId];
+  const token = map && tokensOf(map).find((t) => t.id === tokenId);
+  if (!map || !token) throw new Error("Токен не найден");
+  // Заблокированный токен нельзя править, кроме самой блокировки.
+  if (token.locked && (patch.locked === undefined || Object.keys(patch).length > 1)) {
+    throw new Error("Токен заблокирован");
+  }
+  const clean: TokenPatch = { ...patch };
+  if (clean.rotation !== undefined) {
+    clean.rotation = Math.max(-3600, Math.min(3600, Number(clean.rotation) || 0));
+  }
+  if (clean.sizeCells !== undefined) {
+    clean.sizeCells = Math.max(0.5, Math.min(20, Number(clean.sizeCells) || 1));
+  }
+  return replaceToken(
+    project,
+    mapId,
+    tokensOf(map).map((t) => (t.id === tokenId ? { ...t, ...clean, updatedAt: now() } : t)),
+  );
+}
+
+export function deleteToken(project: Project, mapId: MapId, tokenId: EntityId): Project {
+  const map = project.maps[mapId];
+  const token = map && tokensOf(map).find((t) => t.id === tokenId);
+  if (!map || !token) throw new Error("Токен не найден");
+  if (token.locked) throw new Error("Токен заблокирован");
+  return replaceToken(project, mapId, tokensOf(map).filter((t) => t.id !== tokenId));
+}
+
+/** Копия токена со сдвигом (дублирование и «отряд ×4»). */
+export function insertTokenCopy(
+  project: Project,
+  mapId: MapId,
+  tokenId: EntityId,
+  offset: Vec2,
+): AddTokenResult {
+  const map = project.maps[mapId];
+  const token = map && tokensOf(map).find((t) => t.id === tokenId);
+  if (!map || !token) throw new Error("Токен не найден");
+  const ts = now();
+  const copy: TokenEntity = {
+    ...token,
+    id: newId(),
+    x: token.x + offset.x,
+    y: token.y + offset.y,
+    locked: false,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  return {
+    project: replaceToken(project, mapId, [...tokensOf(map), copy]),
+    tokenId: copy.id,
+  };
+}
+
+/* ---------- Состояния токенов ---------- */
+
+export function addTokenState(project: Project, state: TokenStateDef): Project {
+  if (project.tokenStates?.some((s) => s.id === state.id)) {
+    throw new Error("Состояние с таким id уже есть");
+  }
+  return touch({ ...project, tokenStates: [...(project.tokenStates ?? []), state] });
+}
+
+export function updateTokenState(
+  project: Project,
+  stateId: string,
+  patch: Partial<Omit<TokenStateDef, "id">>,
+): Project {
+  const states = project.tokenStates ?? [];
+  if (!states.some((s) => s.id === stateId)) throw new Error("Состояние не найдено");
+  return touch({
+    ...project,
+    tokenStates: states.map((s) => (s.id === stateId ? { ...s, ...patch, id: s.id } : s)),
+  });
+}
+
+/** Удаление пользовательского состояния; базовые (stand/lie/dead) не трогаем. */
+export function deleteTokenState(project: Project, stateId: string): Project {
+  if (stateId === "stand" || stateId === "lie" || stateId === "dead") {
+    throw new Error("Базовое состояние удалить нельзя");
+  }
+  const states = project.tokenStates ?? [];
+  if (!states.some((s) => s.id === stateId)) throw new Error("Состояние не найдено");
+  return touch({
+    ...project,
+    tokenStates: states.filter((s) => s.id !== stateId),
+  });
+}
+
+/* ---------- Иконки (итерация 10.1) ---------- */
+
+export function setLegendTypeIcon(
+  project: Project,
+  typeId: string,
+  iconId: string | undefined,
+): Project {
+  const type = legendTypeById(project, typeId);
+  if (!type) throw new Error("Тип легенды не найден");
+  const ts = now();
+  return touch({
+    ...project,
+    legend: project.legend.map((t) =>
+      t.id === typeId ? { ...t, iconId, updatedAt: ts } : t,
+    ),
+  });
+}
+
+export function setMarkerIcon(
+  project: Project,
+  mapId: MapId,
+  entityId: EntityId,
+  iconId: string | undefined,
+): Project {
+  const map = project.maps[mapId];
+  const entity = map?.entities.find((e) => e.id === entityId);
+  if (!map || !entity) throw new Error("Маркер не найден");
+  const ts = now();
+  const updated: MapNode = {
+    ...map,
+    entities: map.entities.map((e) => (e.id === entityId ? { ...e, iconId, updatedAt: ts } : e)),
+    updatedAt: ts,
+  };
+  return touch({ ...project, maps: { ...project.maps, [mapId]: updated } });
 }
 
 export function setMapView(project: Project, mapId: MapId, view: MapView): Project {
@@ -1745,6 +1962,8 @@ function validateEntityShape(raw: unknown, where: string): LocationLinkEntity {
   if (raw.playerVisible === false) {
     entity.playerVisible = false;
   }
+  // Иконка (итерация 10): битая ссылка отбрасывается.
+  entity.iconId = tryValidateIconId(raw.iconId);
   return entity;
 }
 
@@ -1801,6 +2020,7 @@ function validateLegend(raw: unknown): LegendType[] {
     if (typeof createdAt !== "string" || !isIsoDate(createdAt)) continue;
     if (typeof updatedAt !== "string" || !isIsoDate(updatedAt)) continue;
     seen.add(rawType.id);
+    const iconId = tryValidateIconId(rawType.iconId);
     const opacity =
       typeof rawType.opacity === "number" && Number.isFinite(rawType.opacity)
         ? Math.min(1, Math.max(0, rawType.opacity))
@@ -1820,6 +2040,7 @@ function validateLegend(raw: unknown): LegendType[] {
       strokeStyle: rawType.strokeStyle === "dashed" ? "dashed" : "solid",
       visible: rawType.visible !== false,
       isBuiltin: rawType.isBuiltin === true,
+      ...(iconId ? { iconId } : null),
       createdAt,
       updatedAt,
     });
@@ -2081,6 +2302,12 @@ export function validateProject(raw: unknown): Project {
     map.fog = tryValidateFog(map.fog);
     map.grid = tryValidateGrid(map.grid);
     map.generation = tryValidateGeneration(map.generation);
+    // Токены (итерация 10): отсутствие = пусто (миграция); битые записи отбрасываются.
+    const rawMapRecord = raw.maps[mapId] as Record<string, unknown>;
+    const rawTokens = Array.isArray(rawMapRecord.tokens) ? (rawMapRecord.tokens as unknown[]) : [];
+    map.tokens = rawTokens
+      .map((t, i) => tryValidateTokenEntity(t, i))
+      .filter((t): t is TokenEntity => t !== null);
   }
 
   raw.markerArchive = validateArchive(raw.markerArchive, "Архив удалённых маркеров");
@@ -2098,6 +2325,8 @@ export function validateProject(raw: unknown): Project {
   if (raw.activeProfileId !== undefined && typeof raw.activeProfileId !== "string") {
     raw.activeProfileId = undefined;
   }
+  // Состояния токенов (итерация 10): отсутствие = базовые состояния.
+  raw.tokenStates = normalizeTokenStates(raw.tokenStates);
 
   return raw as unknown as Project;
 }

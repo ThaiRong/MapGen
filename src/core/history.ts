@@ -29,6 +29,12 @@ export type OperationType =
   | "map.generated"
   | "profile.applied"
   | "marker.kindChanged"
+  | "marker.icon"
+  | "token.created"
+  | "token.moved"
+  | "token.updated"
+  | "token.deleted"
+  | "tokenState.changed"
   | "fog.changed"
   | "entity.playerVisible";
 
@@ -229,6 +235,12 @@ const OPERATION_TYPES = new Set<string>([
   "map.generated",
   "profile.applied",
   "marker.kindChanged",
+  "marker.icon",
+  "token.created",
+  "token.moved",
+  "token.updated",
+  "token.deleted",
+  "tokenState.changed",
   "fog.changed",
   "entity.playerVisible",
 ]);

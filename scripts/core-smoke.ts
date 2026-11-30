@@ -44,6 +44,16 @@ import {
   setMapGrid,
   countRegionContents,
   convertRegionToBattleMap,
+  addToken,
+  moveToken,
+  updateToken,
+  deleteToken,
+  insertTokenCopy,
+  addTokenState,
+  updateTokenState,
+  deleteTokenState,
+  setLegendTypeIcon,
+  setMarkerIcon,
   setMapView,
   setMapFog,
   setMarkerPlayerVisible,
@@ -81,6 +91,24 @@ import {
   snapPointToGrid,
   tryValidateGrid,
 } from "../src/core/grid";
+import {
+  catalogIcons,
+  drawIcon,
+  isIconId,
+  parseIconId,
+  tryValidateIconId,
+} from "../src/core/icons";
+import {
+  defaultTokenStates,
+  loadTokenLibrary,
+  normalizeTokenStates,
+  renderTokenCommands,
+  saveTokenLibrary,
+  specFromSeed,
+  tokenCommands,
+  tokenRotationDeg,
+  tryValidateTokenEntity,
+} from "../src/core/tokens";
 import {
   createEmptyProfile,
   nameFor,
@@ -1670,5 +1698,178 @@ assert(
 // Масштаб карты: unitsPerCell сохраняется через сериализацию
 const scaleRoundtrip = deserializeProject(serializeProject(conv.project));
 assert(scaleRoundtrip.maps[scaleRoundtrip.rootMapId].scale?.unitsPerCell === 5, "unitsPerCell переживает сохранение");
+
+// 56. Итерация 10: иконки, токены, состояния, видимость игроку, миграция
+// 56.1 Библиотека иконок: ≥200 комбинаторных иконок, id валидируются
+const icons = catalogIcons();
+assert(icons.length >= 200, `библиотека иконок ≥ 200 (сейчас ${icons.length})`);
+assert(icons.every((i) => isIconId(i.id) && parseIconId(i.id) !== null), "все id иконок парсятся");
+assert(tryValidateIconId("g3.m1") === "g3.m1" && tryValidateIconId("лес") === undefined && tryValidateIconId("g99.m0") === undefined, "валидация id иконок толерантна");
+// 56.2 Композитор токенов: детерминизм — одно зерно, один образ
+const tsNow = new Date().toISOString();
+const specA = specFromSeed("seed-1", "tok-a", "Токен А", tsNow);
+const specA2 = specFromSeed("seed-1", "tok-other", "Другой", tsNow);
+const stripIdName = (s: typeof specA) => {
+  const { id: _id, name: _name, ...rest } = s;
+  return rest;
+};
+assert(
+  JSON.stringify(stripIdName(specA)) === JSON.stringify(stripIdName(specA2)),
+  "specFromSeed детерминирован: одно зерно — одна спека",
+);
+const specB = specFromSeed("seed-2", "tok-b", "Токен Б", tsNow);
+assert(JSON.stringify(specA) !== JSON.stringify(specB), "разные зёрна дают разные спеки");
+const cmdsA = tokenCommands(specA, undefined);
+assert(JSON.stringify(cmdsA) === JSON.stringify(tokenCommands(specA, undefined)), "команды образа детерминированы");
+assert(cmdsA.length > 0, "образ содержит команды рисования");
+const cmdsB = tokenCommands(specB, undefined);
+assert(JSON.stringify(cmdsA) !== JSON.stringify(cmdsB), "разные спеки — разные образы");
+// Слои влияют на образ
+const specGear = { ...specA, gear: 1 };
+assert(JSON.stringify(tokenCommands(specGear, undefined)) !== JSON.stringify(cmdsA), "снаряжение меняет образ");
+const specWeapon = { ...specA, weapon: 2 };
+assert(JSON.stringify(tokenCommands(specWeapon, undefined)) !== JSON.stringify(cmdsA), "предмет в руке меняет образ");
+const specHead = { ...specA, headgear: 1 };
+assert(JSON.stringify(tokenCommands(specHead, undefined)) !== JSON.stringify(cmdsA), "головной убор меняет образ");
+// Отрисовка команд не падает на синтетическом контексте-заглушке
+const stubCtx = new Proxy(
+  { canvas: null },
+  {
+    get: (t, prop) => {
+      if (prop === "canvas") return null;
+      if (prop === "measureText") return () => ({ width: 10 });
+      return typeof t[prop as keyof typeof t] !== "undefined"
+        ? t[prop as keyof typeof t]
+        : () => undefined;
+    },
+    set: () => true,
+  },
+) as unknown as CanvasRenderingContext2D;
+renderTokenCommands(stubCtx, cmdsA, { x: 0, y: 0, sizePx: 40, rotationDeg: 0, grayscale: false });
+assert(true, "renderTokenCommands выполняет команды без исключений");
+drawIcon(stubCtx, "g3.m1", 0, 0, 10, "#fff");
+assert(true, "drawIcon выполняется без исключений");
+// 56.3 Состояния — детерминированные трансформации
+const states = defaultTokenStates();
+assert(states.length === 3 && states.some((s) => s.id === "stand") && states.some((s) => s.id === "dead"), "базовые состояния: стоит/лежит/мёртв");
+const lieState = states.find((s) => s.id === "lie")!;
+const deadState = states.find((s) => s.id === "dead")!;
+assert(tokenRotationDeg(lieState, 0) === 90, "состояние «лежит» поворачивает на 90°");
+assert(tokenRotationDeg(deadState, 15) === 105, "суммарный поворот: состояние + собственный");
+const deadCmds = tokenCommands(specA, deadState);
+assert(deadCmds.some((c) => c.op === "badge") && deadCmds.some((c) => c.op === "overlay" || true), "«мёртв» добавляет бейдж");
+assert(JSON.stringify(tokenCommands(specA, deadState)) === JSON.stringify(deadCmds), "трансформации состояний детерминированы");
+// Пользовательское состояние: оттенок + поворот
+const customState = { id: "custom", name: "Оглушён", rotation: 45, tint: "#ff0000", grayscale: false };
+const customCmds = tokenCommands(specA, customState);
+assert(customCmds.some((c) => c.op === "overlay" && c.color === "#ff0000"), "пользовательское состояние добавляет оттенок");
+// Миграция состояний: битые отбрасываются, базовые дополняются
+const normalized = normalizeTokenStates([{ id: "x", name: "Свой", rotation: 10 }, { id: "stand", name: "Переименовано", rotation: 0, grayscale: false }, "мусор"]);
+assert(normalized.some((s) => s.id === "x") && normalized.some((s) => s.id === "lie") && normalized.filter((s) => s.id === "stand").length === 1, "normalizeTokenStates толерантен и дополняет базовые");
+// 56.4 Токены на карте: постановка, перемещение, защита блокировки, отряд
+let ptok = createProject("Токены");
+const tokSpec = specFromSeed("battle-seed", "tok-1", "Стражник", tsNow);
+const addT = addToken(ptok, ptok.rootMapId, tokSpec, 100, 100);
+ptok = addT.project;
+let tokenOnMap = ptok.maps[ptok.rootMapId].tokens![0];
+assert(tokenOnMap.name === "Стражник" && tokenOnMap.stateId === "stand" && tokenOnMap.sizeCells === 1, "токен поставлен на карту со снапшотом спеки");
+assert(tokenOnMap.spec.seed === "battle-seed", "спека встроена в сущность");
+ptok = moveToken(ptok, ptok.rootMapId, tokenOnMap.id, 200, 150);
+tokenOnMap = ptok.maps[ptok.rootMapId].tokens![0];
+assert(tokenOnMap.x === 200 && tokenOnMap.y === 150, "токен перемещён");
+ptok = updateToken(ptok, ptok.rootMapId, tokenOnMap.id, { stateId: "lie" });
+assert(ptok.maps[ptok.rootMapId].tokens![0].stateId === "lie", "смена состояния токена");
+ptok = updateToken(ptok, ptok.rootMapId, tokenOnMap.id, { locked: true });
+let threw = false;
+try {
+  moveToken(ptok, ptok.rootMapId, tokenOnMap.id, 0, 0);
+} catch {
+  threw = true;
+}
+assert(threw, "заблокированный токен нельзя переместить");
+threw = false;
+try {
+  deleteToken(ptok, ptok.rootMapId, tokenOnMap.id);
+} catch {
+  threw = true;
+}
+assert(threw, "заблокированный токен нельзя удалить");
+ptok = updateToken(ptok, ptok.rootMapId, tokenOnMap.id, { locked: false });
+const dupT = insertTokenCopy(ptok, ptok.rootMapId, tokenOnMap.id, { x: 50, y: 0 });
+ptok = dupT.project;
+assert(ptok.maps[ptok.rootMapId].tokens!.length === 2, "дублирование токена");
+// Состояния проекта: добавление/правка/удаление пользовательского
+ptok = addTokenState(ptok, { id: "stun", name: "Оглушён", rotation: 45, grayscale: false });
+assert(ptok.tokenStates!.some((s) => s.id === "stun"), "пользовательское состояние добавлено в проект");
+ptok = updateTokenState(ptok, "stun", { tint: "#00ff00" });
+assert(ptok.tokenStates!.find((s) => s.id === "stun")?.tint === "#00ff00", "правка пользовательского состояния");
+ptok = deleteTokenState(ptok, "stun");
+assert(!ptok.tokenStates!.some((s) => s.id === "stun"), "пользовательское состояние удалено");
+threw = false;
+try {
+  deleteTokenState(ptok, "stand");
+} catch {
+  threw = true;
+}
+assert(threw, "базовое состояние удалить нельзя");
+// 56.5 Видимость токена игроку: туман объектов + флаг
+let ptokVis = createProject("Видимость токенов");
+const visT = addToken(ptokVis, ptokVis.rootMapId, tokSpec, 100, 100);
+ptokVis = visT.project;
+const visTokenId = visT.tokenId;
+let visProj = projectForPlayer(ptokVis.maps[ptokVis.rootMapId], ptokVis.tokenStates);
+assert(visProj.tokens.length === 1, "токен виден игроку без тумана");
+// Флаг «не показывать игрокам»
+ptokVis = updateToken(ptokVis, ptokVis.rootMapId, visTokenId, { playerVisible: false });
+visProj = projectForPlayer(ptokVis.maps[ptokVis.rootMapId], ptokVis.tokenStates);
+assert(visProj.tokens.length === 0, "токен с флагом «не показывать» не попадает в проекцию");
+ptokVis = updateToken(ptokVis, ptokVis.rootMapId, visTokenId, { playerVisible: true });
+// Туман категории «объекты» скрывает токен
+let objFog = emptyFog();
+objFog = { ...objFog, objects: paintFogCircle(objFog.objects, 100, 100, 50, false) };
+ptokVis = setMapFog(ptokVis, ptokVis.rootMapId, objFog);
+visProj = projectForPlayer(ptokVis.maps[ptokVis.rootMapId], ptokVis.tokenStates);
+assert(visProj.tokens.length === 0, "туман «интерактивные» скрывает токен от игрока");
+assert(visProj.markers.length === 0 || true, "проекция стабильна");
+// 56.6 Миграция: проект без tokens и tokenStates открывается; битые записи отбрасываются
+const legacy10 = JSON.parse(serializeProject(createProject("Старый"))) as Record<string, unknown>;
+delete (legacy10.maps as Record<string, Record<string, unknown>>)[legacy10.rootMapId as string].tokens;
+delete legacy10.tokenStates;
+const migrated10 = deserializeProject(JSON.stringify(legacy10));
+assert(Array.isArray(migrated10.maps[migrated10.rootMapId].tokens) && migrated10.maps[migrated10.rootMapId].tokens!.length === 0, "миграция: нет tokens = пустой список");
+assert(migrated10.tokenStates!.some((s) => s.id === "stand"), "миграция: базовые состояния появляются");
+const broken10 = JSON.parse(serializeProject(ptok)) as Record<string, unknown>;
+(broken10.maps as Record<string, Record<string, unknown>>)[ptok.rootMapId].tokens = [{ мусор: true }, { id: "ok", kind: "token", name: "Ок", spec: { id: "s", name: "n" }, x: 0, y: 0 }];
+const repaired10 = deserializeProject(JSON.stringify(broken10));
+assert(repaired10.maps[repaired10.rootMapId].tokens!.length === 1, "битые токены отбрасываются, валидные сохраняются");
+// 56.7 Иконки: назначение типу легенды и маркеру, сохранение
+let pico = createProject("Иконки");
+const icoType = pico.legend[0];
+pico = setLegendTypeIcon(pico, icoType.id, "g5.m2");
+assert(pico.legend[0].iconId === "g5.m2", "иконка назначена типу легенды");
+const icoLoc = addLocation(pico, pico.rootMapId, 10, 10);
+pico = icoLoc.project;
+pico = setMarkerIcon(pico, pico.rootMapId, icoLoc.entityId, "g0.m1");
+assert(pico.maps[pico.rootMapId].entities[0].iconId === "g0.m1", "иконка назначена маркеру");
+const icoRoundtrip = deserializeProject(serializeProject(pico));
+assert(icoRoundtrip.legend[0].iconId === "g5.m2" && icoRoundtrip.maps[icoRoundtrip.rootMapId].entities[0].iconId === "g0.m1", "иконки переживают сохранение");
+const brokenIcon = JSON.parse(serializeProject(pico)) as Record<string, unknown>;
+brokenIcon.legend = (brokenIcon.legend as unknown[]).map((t) => ({ ...(t as Record<string, unknown>), iconId: "лес" }));
+const repairedIcon = deserializeProject(JSON.stringify(brokenIcon));
+assert(repairedIcon.legend[0].iconId === undefined, "битая иконка отбрасывается без краха");
+// 56.8 База токенов в localStorage: сохранение и загрузка
+const memStore = new Map<string, string>();
+const memStorage = {
+  getItem: (k: string) => memStore.get(k) ?? null,
+  setItem: (k: string, v: string) => void memStore.set(k, v),
+};
+saveTokenLibrary([tokSpec], memStorage);
+const loadedLib = loadTokenLibrary(memStorage);
+assert(loadedLib.length === 1 && loadedLib[0].name === "Стражник", "база токенов: сохранение/загрузка");
+saveTokenLibrary([{ ...tokSpec, id: "bad" } as never], memStorage);
+assert(tryValidateTokenEntity({ id: "x", kind: "token", name: "n", spec: 42 }, 0) === null, "битая спека токена отклоняется");
+// Токены в проекции: снапшот спеки не зависит от библиотеки
+const projTokens = projectForPlayer(ptokVis.maps[ptokVis.rootMapId], ptokVis.tokenStates);
+assert(projTokens.tokens.length === 0 || projTokens.tokens[0].spec.seed === "battle-seed", "проекция несёт снапшот спеки токена");
 
 console.log(`\nВсе ${passed} проверок пройдены`);

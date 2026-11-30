@@ -3,6 +3,7 @@ import { useAppStore, type Tool } from "../state/store";
 import ArchiveDialog from "./ArchiveDialog";
 import PrimitivesDialog from "./PrimitivesDialog";
 import ProfilesDialog from "./ProfilesDialog";
+import TokensDialog from "./TokensDialog";
 import ConfirmDialog from "./ConfirmDialog";
 
 const TOOLS: { id: Tool; label: string; title: string }[] = [
@@ -37,6 +38,7 @@ export default function Toolbar() {
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [primitivesOpen, setPrimitivesOpen] = useState(false);
   const [profilesOpen, setProfilesOpen] = useState(false);
+  const [tokensOpen, setTokensOpen] = useState(false);
 
   const store = useAppStore.getState();
 
@@ -94,6 +96,9 @@ export default function Toolbar() {
         <button onClick={() => setProfilesOpen(true)} title="Библиотека и редактор профилей сеттинга">
           Профили
         </button>
+        <button onClick={() => setTokensOpen(true)} title="База токенов и процедурный композитор (итерация 10)">
+          Токены
+        </button>
         <button
           className={playerWindowOpen ? "active" : undefined}
           onClick={() => void store.togglePlayerWindow()}
@@ -143,6 +148,7 @@ export default function Toolbar() {
       <ArchiveDialog open={archiveOpen} onClose={() => setArchiveOpen(false)} />
       <PrimitivesDialog open={primitivesOpen} onClose={() => setPrimitivesOpen(false)} />
       <ProfilesDialog open={profilesOpen} onClose={() => setProfilesOpen(false)} />
+      <TokensDialog open={tokensOpen} onClose={() => setTokensOpen(false)} />
     </div>
   );
 }

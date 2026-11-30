@@ -8,6 +8,13 @@ import {
   hexMetrics,
   pathLength,
 } from "../core/grid";
+import { drawIcon } from "../core/icons";
+import {
+  renderTokenCommands,
+  tokenCommands,
+  tokenRotationDeg,
+  type TokenEntity,
+} from "../core/tokens";
 import type { MapView, Primitive, Vec2 } from "../core/types";
 import { useAppStore } from "../state/store";
 import FogControls from "./FogControls";
@@ -39,6 +46,20 @@ type DragState =
       lastY: number;
       moved: boolean;
       entityId: string;
+      grabDX: number;
+      grabDY: number;
+      liveX: number;
+      liveY: number;
+    }
+  | {
+      mode: "token";
+      pointerId: number;
+      startWorldX: number;
+      startWorldY: number;
+      lastX: number;
+      lastY: number;
+      moved: boolean;
+      tokenId: string;
       grabDX: number;
       grabDY: number;
       liveX: number;
@@ -101,7 +122,13 @@ type DragState =
 type HitResult =
   | { type: "marker"; entityId: string }
   | { type: "primitive"; primitive: Primitive }
+  | { type: "token"; token: TokenEntity }
   | null;
+
+/** Радиус токена в мировых единицах: размер в клетках × размер клетки. */
+function tokenWorldRadius(token: TokenEntity, cellSize: number): number {
+  return Math.max(10, (token.sizeCells * cellSize) / 2);
+}
 
 function distToSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
   const dx = bx - ax;
@@ -205,6 +232,7 @@ export default function CanvasView() {
   const fogRadius = useAppStore((s) => s.fogRadius);
   const rulerPoints = useAppStore((s) => s.rulerPoints);
   const battleRegionRect = useAppStore((s) => s.battleRegionRect);
+  const selectedTokenId = useAppStore((s) => s.selectedTokenId);
   const tool = useAppStore((s) => s.tool);
   const project = useAppStore((s) => s.project);
 
@@ -248,7 +276,15 @@ export default function CanvasView() {
         x: (world.x - view.centerX) * view.zoom + w / 2,
         y: (world.y - view.centerY) * view.zoom + h / 2,
       };
-      // Маркеры-локации имеют приоритет.
+      // Токены — верхний слой, имеют приоритет над маркерами.
+      const cellSize = map.grid?.size ?? 40;
+      for (let i = (map.tokens ?? []).length - 1; i >= 0; i -= 1) {
+        const t = (map.tokens ?? [])[i];
+        if (Math.hypot(t.x - world.x, t.y - world.y) <= tokenWorldRadius(t, cellSize)) {
+          return { type: "token", token: t };
+        }
+      }
+      // Маркеры-локации.
       for (let i = map.entities.length - 1; i >= 0; i -= 1) {
         const e = map.entities[i];
         const ex = (e.x - view.centerX) * view.zoom + w / 2;
@@ -511,13 +547,18 @@ export default function CanvasView() {
           }
         } else if (p.kind === "point") {
           const c = toS(geom as Vec2);
-          ctx.beginPath();
-          ctx.arc(c.x, c.y, 5, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.globalAlpha = 1;
-          ctx.strokeStyle = "#0d0e12";
-          ctx.lineWidth = 2;
-          ctx.stroke();
+          if (type.iconId) {
+            // Иконка типа легенды (итерация 10.1) вместо безликой точки.
+            drawIcon(ctx, type.iconId, c.x, c.y, 10, type.color);
+          } else {
+            ctx.beginPath();
+            ctx.arc(c.x, c.y, 5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = "#0d0e12";
+            ctx.lineWidth = 2;
+            ctx.stroke();
+          }
         } else if (p.kind === "label") {
           const c = toS(geom as Vec2);
           ctx.globalAlpha = type.opacity;
@@ -620,6 +661,11 @@ export default function CanvasView() {
         ctx.strokeStyle = "#0d0e12";
         ctx.stroke();
 
+        // Иконка библиотеки (итерация 10.1): поверх круга маркера.
+        if (e.iconId) {
+          drawIcon(ctx, e.iconId, s.x, s.y, MARKER_RADIUS - 1, "#ffffff");
+        }
+
         ctx.font = "12px system-ui, sans-serif";
         ctx.textAlign = "center";
         ctx.fillStyle = "#d7d9e0";
@@ -633,6 +679,60 @@ export default function CanvasView() {
           ctx.setLineDash([3, 3]);
           ctx.beginPath();
           ctx.arc(s.x, s.y, MARKER_RADIUS + 5, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // --- Токены (итерация 10): поверх маркеров ---
+      const cell = map.grid?.size ?? 40;
+      const stateById = new Map((state.project.tokenStates ?? []).map((s) => [s.id, s]));
+      for (const t of map.tokens ?? []) {
+        const isDragged = drag?.mode === "token" && drag.tokenId === t.id;
+        const center = isDragged ? { x: drag.liveX, y: drag.liveY } : { x: t.x, y: t.y };
+        const radiusW = tokenWorldRadius(t, cell);
+        const c = toS(center);
+        if (c.x < -radiusW * view.zoom - 40 || c.x > w + radiusW * view.zoom + 40) continue;
+        if (c.y < -radiusW * view.zoom - 60 || c.y > h + radiusW * view.zoom + 40) continue;
+        const radiusPx = Math.max(8, radiusW * view.zoom);
+        const tokenState = stateById.get(t.stateId);
+
+        ctx.save();
+        // Основание-тень.
+        ctx.beginPath();
+        ctx.ellipse(c.x, c.y, radiusPx, radiusPx * 0.38, 0, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(13, 14, 18, 0.55)";
+        ctx.fill();
+        // Кольцо основания.
+        ctx.beginPath();
+        ctx.ellipse(c.x, c.y, radiusPx, radiusPx * 0.38, 0, 0, Math.PI * 2);
+        ctx.strokeStyle = t.id === state.selectedTokenId ? SELECTION_COLOR : t.spec.palette.trim;
+        ctx.lineWidth = t.id === state.selectedTokenId ? 2.5 : 1.5;
+        ctx.stroke();
+        // Фигура: детерминированный образ из команд.
+        renderTokenCommands(ctx, tokenCommands(t.spec, tokenState), {
+          x: c.x,
+          y: c.y,
+          sizePx: radiusPx * 2,
+          rotationDeg: tokenRotationDeg(tokenState, t.rotation),
+          grayscale: tokenState?.grayscale === true,
+        });
+        ctx.restore();
+
+        // Подпись.
+        ctx.font = "11px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillStyle = t.id === state.selectedTokenId ? SELECTION_COLOR : "#d7d9e0";
+        ctx.fillText(t.name, c.x, c.y - radiusPx - 8);
+
+        // Пометка «скрыто от игрока» — красное пунктирное кольцо.
+        if (t.playerVisible === false) {
+          ctx.save();
+          ctx.strokeStyle = "#e05c5c";
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.ellipse(c.x, c.y, radiusPx + 5, (radiusPx + 5) * 0.45, 0, 0, Math.PI * 2);
           ctx.stroke();
           ctx.restore();
         }
@@ -853,7 +953,7 @@ export default function CanvasView() {
         ctx.restore();
       }
 
-      if (map.entities.length === 0 && map.primitives.length === 0) {
+      if (map.entities.length === 0 && map.primitives.length === 0 && (map.tokens ?? []).length === 0) {
         ctx.font = "14px system-ui, sans-serif";
         ctx.textAlign = "center";
         ctx.fillStyle = "rgba(215, 217, 224, 0.35)";
@@ -896,7 +996,7 @@ export default function CanvasView() {
 
   useEffect(() => {
     draw();
-  }, [project, selectedEntityId, selectedPrimitiveIds, drawingDraft, generationPreview, generationBoundsRect, fogDraft, fogOverlayVisible, fogRadius, rulerPoints, battleRegionRect, tool, draw]);
+  }, [project, selectedEntityId, selectedPrimitiveIds, selectedTokenId, drawingDraft, generationPreview, generationBoundsRect, fogDraft, fogOverlayVisible, fogRadius, rulerPoints, battleRegionRect, tool, draw]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -958,6 +1058,13 @@ export default function CanvasView() {
       }
 
       if (e.button !== 0) return;
+
+      // Постановка токена из базы — в любом инструменте, пока активна.
+      if (state.tokenPlacement) {
+        state.addTokenAt(world.x, world.y);
+        draw();
+        return;
+      }
 
       // Одноразовое задание рамки области генерации — в любом инструменте.
       if (state.generationBoundsPick) {
@@ -1099,7 +1206,26 @@ export default function CanvasView() {
 
           // 3. Объекты.
           const hit = hitTest(world);
-          if (hit?.type === "marker") {
+          if (hit?.type === "token") {
+            state.selectToken(hit.token.id);
+            if (!hit.token.locked) {
+              dragRef.current = {
+                mode: "token",
+                pointerId: e.pointerId,
+                startWorldX: world.x,
+                startWorldY: world.y,
+                lastX: pos.x,
+                lastY: pos.y,
+                moved: false,
+                tokenId: hit.token.id,
+                grabDX: hit.token.x - world.x,
+                grabDY: hit.token.y - world.y,
+                liveX: hit.token.x,
+                liveY: hit.token.y,
+              };
+              canvas.setPointerCapture(e.pointerId);
+            }
+          } else if (hit?.type === "marker") {
             const entity = state.project.maps[state.activeMapId]?.entities.find(
               (en) => en.id === hit.entityId,
             );
@@ -1206,6 +1332,11 @@ export default function CanvasView() {
         drag.liveY = world.y + drag.grabDY;
         drag.moved = true;
         draw();
+      } else if (drag.mode === "token") {
+        drag.liveX = world.x + drag.grabDX;
+        drag.liveY = world.y + drag.grabDY;
+        drag.moved = true;
+        draw();
       } else if (drag.mode === "primitive") {
         drag.liveX = world.x;
         drag.liveY = world.y;
@@ -1243,6 +1374,9 @@ export default function CanvasView() {
 
       if (drag.mode === "marker" && drag.moved) {
         state.moveMarker(drag.entityId, Math.round(drag.liveX), Math.round(drag.liveY));
+      }
+      if (drag.mode === "token" && drag.moved) {
+        state.moveTokenTo(drag.tokenId, drag.liveX, drag.liveY);
       }
       if (drag.mode === "primitive" && drag.moved) {
         state.moveSelectedPrimitives(

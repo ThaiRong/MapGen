@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { PlayerFeedPayload } from "../core/playerFeed";
 import { PLAYER_FEED_EVENT } from "../core/playerFeed";
+import { renderTokenCommands, tokenCommands, tokenRotationDeg } from "../core/tokens";
 import type { LegendType, Vec2 } from "../core/types";
 
 /**
@@ -124,6 +125,31 @@ export default function PlayerApp() {
       ctx.fillStyle = "#d7d9e0";
       ctx.fillText(m.label, s.x, s.y - 12);
     }
+    // Токены (итерация 10): процедурный образ + трансформация состояния.
+    for (const t of current.projection.tokens) {
+      const s = toS({ x: t.x, y: t.y });
+      const radiusPx = Math.max(6, (t.worldDiameter / 2) * view.zoom);
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(s.x, s.y, radiusPx, radiusPx * 0.38, 0, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(13, 14, 18, 0.55)";
+      ctx.fill();
+      ctx.strokeStyle = t.spec.palette.trim;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      renderTokenCommands(ctx, tokenCommands(t.spec, t.state), {
+        x: s.x,
+        y: s.y,
+        sizePx: radiusPx * 2,
+        rotationDeg: tokenRotationDeg(t.state, t.rotation),
+        grayscale: t.state?.grayscale === true,
+      });
+      ctx.restore();
+      ctx.font = "11px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#d7d9e0";
+      ctx.fillText(t.name, s.x, s.y - radiusPx - 6);
+    }
   };
 
   const feedRef = useRef<PlayerFeedPayload | null>(null);
@@ -194,7 +220,7 @@ export default function PlayerApp() {
   }, []);
 
   const visibleCount = feed
-    ? feed.projection.primitives.length + feed.projection.markers.length
+    ? feed.projection.primitives.length + feed.projection.markers.length + feed.projection.tokens.length
     : 0;
   // Фильтруемая легенда: только типы, у которых есть видимые объекты.
   const usedTypes = feed
