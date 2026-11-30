@@ -2,6 +2,7 @@ import {
   PROJECT_FORMAT,
   PROJECT_VERSION,
   type ArchivedMarker,
+  type BattleFieldSpec,
   type EntityId,
   type FogState,
   type LegendShape,
@@ -23,6 +24,8 @@ import {
   type Vec2,
 } from "./types";
 import { generate } from "./generation/generate";
+import { generateBattleField } from "./generation/battleDetail";
+import { hashSeed } from "./generation/rng";
 import { generateStructure } from "./generation/structure/generateStructure";
 import { emptyFog } from "./fog";
 import { defaultGridSettings, tryValidateGrid } from "./grid";
@@ -470,8 +473,7 @@ export function setMapGrid(
 
 /* ---------- Подложка (итерация 11) ---------- */
 
-/** Толерантная валидация подложки: битые данные отбрасываются. */
-export function tryValidateUnderlay(raw: unknown): UnderlaySettings | undefined {
+/** Толерантная валидация подложки: битые данные отбрасываются. */export function tryValidateUnderlay(raw: unknown): UnderlaySettings | undefined {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
   const u = raw as Record<string, unknown>;
   if (typeof u.dataUrl !== "string" || !u.dataUrl.startsWith("data:image/")) return undefined;
@@ -555,8 +557,7 @@ export function addPrimitives(
 }
 
 /** Тип легенды для контуров схемы: ищем по имени или создаём нейтральный. */
-export function ensureSchemeContourType(project: Project): { project: Project; typeId: string } {
-  const existing = project.legend.find((t) => t.shape === "line" && t.name === "Контур схемы");
+export function ensureSchemeContourType(project: Project): { project: Project; typeId: string } {  const existing = project.legend.find((t) => t.shape === "line" && t.name === "Контур схемы");
   if (existing) return { project, typeId: existing.id };
   const ts = now();
   const type: LegendType = {
@@ -705,6 +706,162 @@ export function convertRegionToBattleMap(
     entityId: link.id,
     copiedPrimitives: copiedPrimitives.length,
     copiedMarkers: copiedMarkers.length,
+  };
+}
+
+/* ---------- Генеративное поле боя (итерация 12) ---------- */
+
+/** Толерантная валидация применения поля боя: битая спека отбрасывается. */
+export function tryValidateBattleApplication(raw: unknown): import("./types").BattleApplication | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const b = raw as Record<string, unknown>;
+  if (typeof b.generationId !== "string" || !b.generationId) return undefined;
+  if (typeof b.appliedAt !== "string" || !isIsoDate(b.appliedAt)) return undefined;
+  const s = b.spec;
+  if (typeof s !== "object" || s === null) return undefined;
+  const sp = s as Record<string, unknown>;
+  const num = (v: unknown, fb: number, min: number, max: number) => {
+    const n = typeof v === "number" && Number.isFinite(v) ? v : fb;
+    return Math.max(min, Math.min(max, n));
+  };
+  const center =
+    typeof sp.center === "object" && sp.center !== null
+      ? (sp.center as Record<string, unknown>)
+      : {};
+  const size =
+    typeof sp.size === "object" && sp.size !== null
+      ? (sp.size as Record<string, unknown>)
+      : {};
+  const tm =
+    typeof sp.typeMapping === "object" && sp.typeMapping !== null
+      ? (sp.typeMapping as Record<string, unknown>)
+      : {};
+  const str = (v: unknown) => (typeof v === "string" && v ? v : "");
+  return {
+    generationId: b.generationId,
+    appliedAt: b.appliedAt,
+    spec: {
+      center: { x: num(center.x, 0, -1e9, 1e9), y: num(center.y, 0, -1e9, 1e9) },
+      size: {
+        width: num(size.width, 100, 1, 1e7),
+        height: num(size.height, 100, 1, 1e7),
+      },
+      targetUnitsPerCell: num(sp.targetUnitsPerCell, 5, 0.001, 1e6),
+      seed: str(sp.seed),
+      detail: num(sp.detail, 0.5, 0, 1),
+      typeMapping: {
+        area: str(tm.area),
+        line: str(tm.line),
+        point: str(tm.point),
+      },
+    },
+  };
+}
+
+export interface CreateBattleFieldResult {
+  project: Project;
+  mapId: MapId;
+  entityId: EntityId;
+  stats: import("./generation/battleDetail").BattleFieldStats;
+  warnings: string[];
+}
+
+/**
+ * Создаёт дочернюю карту-поле боя: участок родителя генерируется
+ * (виртуальное увеличение), родитель не изменяется (кроме маркера-ссылки).
+ * Одна транзакция — одна запись истории.
+ */
+export function createBattleFieldMap(
+  project: Project,
+  parentMapId: MapId,
+  spec: BattleFieldSpec,
+  nowIso: string = now(),
+): CreateBattleFieldResult {
+  const parent = project.maps[parentMapId];
+  if (!parent) throw new Error("Карта не найдена");
+  if (spec.size.width < 1 || spec.size.height < 1) {
+    throw new Error("Размер поля боя слишком мал");
+  }
+  const result = generateBattleField(spec, parent, nowIso);
+  const generationId = result.primitives[0]?.generationId ?? `bf-${hashSeed(spec.seed).toString(36)}`;
+  const ts = nowIso;
+
+  const child: MapNode = {
+    id: newId(),
+    name: `${parent.name} — поле боя`,
+    parentId: parentMapId,
+    scale: { enabled: true, unitsPerCell: spec.targetUnitsPerCell },
+    grid: { ...defaultGridSettings(), type: "square" },
+    entities: result.markers,
+    primitives: result.primitives,
+    battle: { spec, generationId, appliedAt: ts },
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  const link: LocationLinkEntity = {
+    id: newId(),
+    kind: "location-link",
+    x: spec.center.x,
+    y: spec.center.y,
+    label: child.name,
+    targetMapId: child.id,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  const updatedParent: MapNode = {
+    ...parent,
+    entities: [...parent.entities, link],
+    updatedAt: ts,
+  };
+
+  return {
+    project: touch({
+      ...project,
+      maps: { ...project.maps, [parentMapId]: updatedParent, [child.id]: child },
+    }),
+    mapId: child.id,
+    entityId: link.id,
+    stats: result.stats,
+    warnings: result.warnings,
+  };
+}
+
+/**
+ * Перегенерация поля боя: заменяет только примитивы и маркеры с
+ * origin='generated' и текущим generationId карты. Ручные и
+ * заблокированные объекты не трогаются никогда.
+ */
+export function regenerateBattleField(project: Project, mapId: MapId): CreateBattleFieldResult {
+  const map = project.maps[mapId];
+  if (!map?.battle) throw new Error("Поле боя не задано на этой карте");
+  const parent = map.parentId ? project.maps[map.parentId] : null;
+  if (!parent) throw new Error("Родительская карта не найдена");
+  const spec = map.battle.spec;
+  const result = generateBattleField(spec, parent);
+  const generationId = map.battle.generationId;
+  const ts = now();
+
+  const keptPrimitives = map.primitives.filter(
+    (p) => !(p.origin === "generated" && p.generationId === generationId && !p.locked),
+  );
+  const keptMarkers = map.entities.filter(
+    (e) => !(e.origin === "generated" && e.generationId === generationId),
+  );
+
+  const updated: MapNode = {
+    ...map,
+    primitives: [...keptPrimitives, ...result.primitives],
+    entities: [...keptMarkers, ...result.markers],
+    battle: { spec, generationId, appliedAt: ts },
+    updatedAt: ts,
+  };
+  return {
+    project: touch({ ...project, maps: { ...project.maps, [mapId]: updated } }),
+    mapId,
+    entityId: keptMarkers[0]?.id ?? map.entities[0]?.id ?? "",
+    stats: result.stats,
+    warnings: result.warnings,
   };
 }
 
@@ -2414,6 +2571,7 @@ export function validateProject(raw: unknown): Project {
     map.fog = tryValidateFog(map.fog);
     map.grid = tryValidateGrid(map.grid);
     map.underlay = tryValidateUnderlay(map.underlay);
+    map.battle = tryValidateBattleApplication(map.battle);
     map.generation = tryValidateGeneration(map.generation);
     // Токены (итерация 10): отсутствие = пусто (миграция); битые записи отбрасываются.
     const rawMapRecord = raw.maps[mapId] as Record<string, unknown>;

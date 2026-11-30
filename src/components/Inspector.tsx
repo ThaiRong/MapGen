@@ -225,6 +225,7 @@ function MapInspector() {
 
       <GridSection mapId={map.id} grid={map.grid} />
       <UnderlaySection mapId={map.id} />
+      <BattleSection mapId={map.id} />
       <div className="hint">
         Чтобы создать локацию, включите инструмент «Добавить локацию» и кликните по холсту.
       </div>
@@ -1203,5 +1204,72 @@ function ImageModelBlock({ mapId }: { mapId: string }) {
         </>
       )}
     </div>
+  );
+}
+
+/* ---------- Генеративное поле боя (итерация 12) ---------- */
+
+/** Поле боя на карте: параметры спеки и перегенерация. */
+function BattleSection({ mapId }: { mapId: string }) {
+  const battle = useAppStore((s) => s.project.maps[mapId]?.battle);
+  const replaceable = useAppStore((s) => {
+    const map = s.project.maps[mapId];
+    if (!map?.battle) return 0;
+    const gid = map.battle.generationId;
+    return (
+      map.primitives.filter((p) => p.origin === "generated" && p.generationId === gid && !p.locked).length +
+      map.entities.filter((e) => e.origin === "generated" && e.generationId === gid).length
+    );
+  });
+  const manualCount = useAppStore((s) => {
+    const map = s.project.maps[mapId];
+    if (!map) return 0;
+    const gid = map.battle?.generationId;
+    return (
+      map.primitives.filter((p) => !(p.origin === "generated" && p.generationId === gid)).length +
+      map.entities.filter((e) => !(e.origin === "generated" && e.generationId === gid)).length
+    );
+  });
+  const regenerateBattleMap = useAppStore((s) => s.regenerateBattleMap);
+  const [confirmRegen, setConfirmRegen] = useState(false);
+
+  if (!battle) return null;
+  const s = battle.spec;
+
+  return (
+    <>
+      <h2>Поле боя</h2>
+      <div className="field">
+        <label>Участок родителя</label>
+        <div className="value">
+          центр ({Math.round(s.center.x)}, {Math.round(s.center.y)}), {Math.round(s.size.width)}×
+          {Math.round(s.size.height)} ед.
+        </div>
+      </div>
+      <div className="field">
+        <label>Зерно</label>
+        <div className="value">{s.seed}</div>
+      </div>
+      <div className="field">
+        <label>Детализация</label>
+        <div className="value">{Math.round(s.detail * 100)}%</div>
+      </div>
+      <div className="buttons">
+        <button onClick={() => setConfirmRegen(true)}>Перегенерировать поле боя</button>
+      </div>
+      <ConfirmDialog
+        open={confirmRegen}
+        title="Перегенерировать поле боя?"
+        message={`Будут заменены только сгенерированные примитивы и маркеры текущего поля боя: ${replaceable}. ` +
+          `Ручная работа (примитивов и маркеров: ${manualCount}) и заблокированные объекты сохранятся. ` +
+          `Тот же зерно — тот же результат.`}
+        confirmLabel="Перегенерировать"
+        onConfirm={() => {
+          setConfirmRegen(false);
+          regenerateBattleMap(mapId);
+        }}
+        onCancel={() => setConfirmRegen(false)}
+      />
+    </>
   );
 }

@@ -58,6 +58,8 @@ import {
   updateMapUnderlay,
   addPrimitives,
   ensureSchemeContourType,
+  createBattleFieldMap,
+  regenerateBattleField,
   setMapView,
   setMapFog,
   setMarkerPlayerVisible,
@@ -119,6 +121,13 @@ import {
   vectorizeContours,
   type RasterImage,
 } from "../src/core/vectorize";
+import {
+  generateBattleField,
+  battleSizeWarning,
+  battleSizeInScaleUnits,
+  BATTLE_WORLD_WIDTH,
+  MAX_BATTLE_PRIMITIVES,
+} from "../src/core/generation/battleDetail";
 import {
   DEFAULT_IMAGE_MODEL_SETTINGS,
   loadImageModelSettings,
@@ -2062,5 +2071,133 @@ const parsedBody = JSON.parse(capturedBody) as { prompt: string; width: number; 
 assert(parsedBody.width === 1000 - (1000 % 8) && parsedBody.height % 8 === 0, "generate: размеры округлены кратно 8");
 assert(parsedBody.prompt.includes("моя схема") && parsedBody.prompt.includes("schematic"), "generate: промпт = стиль + текст пользователя");
 // 58.5 Адаптер изолирован от ядра: генераторы и проект его не импортируют (греп ниже по исходникам не нужен — импортов нет по построению)
+
+// 59. Итерация 12: генеративное поле боя (zoom-in)
+// 59.1 Ядро: масштаб координат, детерминизм, статистика
+let pbf = createProject("Поле боя");
+const bfAreaType = pbf.legend.find((t) => t.shape === "area")!.id;
+const bfLineType = pbf.legend.find((t) => t.shape === "line")!.id;
+const bfPointType = pbf.legend.find((t) => t.shape === "point")!.id;
+// Участок 100×100 вокруг (100,100); дочерний мир 1000 ед.
+const bfArea = createAreaPrimitive(pbf.maps[pbf.rootMapId], bfAreaType, [
+  { x: 60, y: 60 },
+  { x: 140, y: 60 },
+  { x: 140, y: 140 },
+  { x: 60, y: 140 },
+]);
+pbf = addPrimitive(pbf, pbf.rootMapId, bfArea);
+const bfLine = createLinePrimitive(pbf.maps[pbf.rootMapId], bfLineType, [
+  { x: 50, y: 100 },
+  { x: 150, y: 100 },
+]);
+pbf = addPrimitive(pbf, pbf.rootMapId, bfLine);
+const bfPoint = createPointPrimitive(pbf.maps[pbf.rootMapId], bfPointType, 100, 50);
+pbf = addPrimitive(pbf, pbf.rootMapId, bfPoint);
+const bfSpec = {
+  center: { x: 100, y: 100 },
+  size: { width: 100, height: 100 },
+  targetUnitsPerCell: 5,
+  seed: "bf-seed-1",
+  detail: 0.7,
+  typeMapping: { area: bfAreaType, line: bfLineType, point: bfPointType },
+};
+const bfResult = generateBattleField(bfSpec, pbf.maps[pbf.rootMapId], "2026-11-30T00:00:00.000Z");
+assert(bfResult.worldWidth === BATTLE_WORLD_WIDTH && bfResult.worldHeight === BATTLE_WORLD_WIDTH, "баттл: мир дочки 1000×1000 для квадратного участка");
+assert(bfResult.stats.parentAreas === 1 && bfResult.stats.parentLines === 1 && bfResult.stats.parentPoints === 1, "баттл: родительские примитивы учтены");
+assert(bfResult.primitives.length > 3, "баттл: есть детали заполнения");
+// Масштаб: центр родителя → центр дочки (500,500)
+const bfAreaChild = bfResult.primitives.find((p) => p.kind === "area")!;
+const bfChildCenter = bfAreaChild.points.reduce(
+  (acc, p) => ({ x: acc.x + p.x / bfAreaChild.points.length, y: acc.y + p.y / bfAreaChild.points.length }),
+  { x: 0, y: 0 },
+);
+assert(
+  Math.abs(bfChildCenter.x - 500) < 40 && Math.abs(bfChildCenter.y - 500) < 40,
+  "баттл: область родителя перенесена в центр дочки",
+);
+// Детализация: контур области стал сложнее исходных 4 вершин, но узнаваем
+assert(bfAreaChild.points.length > 8, "баттл: контур области детализирован");
+// Детерминизм: тот же seed + спека = идентичная геометрия
+const bfResult2 = generateBattleField(bfSpec, pbf.maps[pbf.rootMapId], "2026-11-30T00:00:00.000Z");
+assert(
+  JSON.stringify(bfResult.primitives.map((p) => ({ k: p.kind, pts: "points" in p ? p.points : [p.x, p.y] }))) ===
+    JSON.stringify(bfResult2.primitives.map((p) => ({ k: p.kind, pts: "points" in p ? p.points : [p.x, p.y] }))),
+  "баттл: детерминизм (один seed + спека = идентичный результат)",
+);
+const bfSpecOther = { ...bfSpec, seed: "bf-seed-2" };
+const bfResult3 = generateBattleField(bfSpecOther, pbf.maps[pbf.rootMapId], "2026-11-30T00:00:00.000Z");
+assert(
+  JSON.stringify(bfResult.primitives.map((p) => ("points" in p ? p.points : [p.x, p.y]))) !==
+    JSON.stringify(bfResult3.primitives.map((p) => ("points" in p ? p.points : [p.x, p.y]))),
+  "баттл: разные зёрна дают разную геометрию",
+);
+// detail=0: нет деталей заполнения, родительские примитивы есть
+const bfNoFill = generateBattleField({ ...bfSpec, detail: 0 }, pbf.maps[pbf.rootMapId], "2026-11-30T00:00:00.000Z");
+assert(bfNoFill.stats.fillAreas === 0 && bfNoFill.stats.parentAreas === 1, "баттл: detail=0 — без деталей заполнения");
+// 59.2 Маркеры родителя → маркеры дочки со сдвигом и сохранённой связью
+const bfLoc = addLocation(pbf, pbf.rootMapId, 90, 90);
+pbf = bfLoc.project;
+const bfWithMarker = generateBattleField(bfSpec, pbf.maps[pbf.rootMapId], "2026-11-30T00:00:00.000Z");
+assert(bfWithMarker.markers.length === 1 && bfWithMarker.markers[0].targetMapId === bfLoc.mapId, "баттл: маркер родителя перенесён со связью targetMapId");
+assert(Math.abs(bfWithMarker.markers[0].x - 400) < 1 && Math.abs(bfWithMarker.markers[0].y - 400) < 1, "баттл: маркер смещён в мир дочки (90,90 → 400,400)");
+// 59.3 Лимиты и предупреждения о размере
+assert(battleSizeInScaleUnits(bfSpec, 20) === 2000, "баттл: размер в ед. масштаба через unitsPerCell");
+assert(battleSizeWarning(bfSpec, 20) === null, "баттл: 2×2 км — без предупреждения");
+const bfBigSpec = { ...bfSpec, size: { width: 200, height: 200 } };
+assert(battleSizeWarning(bfBigSpec, 20) !== null, "баттл: превышение 2×2 км — предупреждение");
+// 59.4 Создание дочерней карты: сетка, масштаб, маркер-ссылка, спека
+const bfCreated = createBattleFieldMap(pbf, pbf.rootMapId, bfSpec, "2026-11-30T00:00:01.000Z");
+const bfChild = bfCreated.project.maps[bfCreated.mapId];
+assert(bfChild.name === `${pbf.maps[pbf.rootMapId].name} — поле боя`, "баттл: дочерняя карта «— поле боя»");
+assert(bfChild.grid?.enabled === true && bfChild.grid.type === "square", "баттл: сетка включена");
+assert(bfChild.scale?.unitsPerCell === 5, "баттл: масштаб дочки из спеки");
+assert(bfChild.battle?.spec.seed === "bf-seed-1" && bfChild.battle.generationId, "баттл: спека сохранена на карте");
+const bfParentAfter = bfCreated.project.maps[pbf.rootMapId];
+assert(bfParentAfter.entities.some((e) => e.targetMapId === bfCreated.mapId), "баттл: маркер-ссылка на родителе");
+assert(bfParentAfter.primitives.length === pbf.maps[pbf.rootMapId].primitives.length, "баттл: родительская геометрия не изменена");
+// 59.5 Перегенерация: ручное и locked сохраняются, generated заменяются
+let pbf2 = bfCreated.project;
+const bfChildId = bfCreated.mapId;
+const bfManualLine = createLinePrimitive(pbf2.maps[bfChildId], bfLineType, [{ x: 10, y: 10 }, { x: 50, y: 50 }]);
+pbf2 = addPrimitives(pbf2, bfChildId, [bfManualLine]);
+const bfGid = pbf2.maps[bfChildId].battle!.generationId;
+const bfFirstGenerated = pbf2.maps[bfChildId].primitives.find((p) => p.origin === "generated" && p.generationId === bfGid)!;
+pbf2 = updatePrimitive(pbf2, bfChildId, bfFirstGenerated.id, { locked: true });
+const bfBeforeCount = pbf2.maps[bfChildId].primitives.length;
+const bfRegen = regenerateBattleField(pbf2, bfChildId);
+const bfAfter = bfRegen.project.maps[bfChildId];
+assert(bfAfter.primitives.some((p) => p.id === bfManualLine.id && p.origin === "manual"), "баттл: ручная линия сохранилась");
+assert(bfAfter.primitives.some((p) => p.id === bfFirstGenerated.id && p.locked), "баттл: заблокированный примитив сохранился");
+assert(bfAfter.battle!.appliedAt !== pbf2.maps[bfChildId].battle!.appliedAt, "баттл: дата применения обновилась");
+assert(bfAfter.primitives.length >= bfBeforeCount - 2, "баттл: перегенерация заменяет generated-примитивы");
+// Тот же seed → идентичная геометрия после перегенерации
+const bfRegen2 = regenerateBattleField(bfRegen.project, bfChildId);
+const geomOf = (prims: typeof bfAfter.primitives) =>
+  JSON.stringify(prims.filter((p) => p.origin === "generated").map((p) => ("points" in p ? p.points : [p.x, p.y])));
+assert(geomOf(bfRegen2.project.maps[bfChildId].primitives) === geomOf(bfAfter.primitives), "баттл: повторная генерация с тем же зерном идентична");
+// 59.6 История одной записью + undo
+let hbf = createHistory(pbf);
+hbf = record(
+  hbf,
+  makeEntry({ operationType: "map.battle.created", description: "Создано поле боя", mapId: pbf2.rootMapId }, bfCreated.project),
+);
+assert(hbf.entries.length === 1, "баттл: создание — одна запись истории");
+const bfUndo = undo(hbf);
+assert(
+  bfUndo !== null && bfUndo.project.maps[bfCreated.mapId] === undefined,
+  "баттл: undo удаляет дочернюю карту целиком",
+);
+// 59.7 Миграция: проект без battle открывается; битая спека отбрасывается
+const legacy12 = JSON.parse(serializeProject(createProject("Старый 12"))) as Record<string, unknown>;
+delete (legacy12.maps as Record<string, Record<string, unknown>>)[legacy12.rootMapId as string].battle;
+const migrated12 = deserializeProject(JSON.stringify(legacy12));
+assert(migrated12.maps[migrated12.rootMapId].battle === undefined, "миграция: нет battle = без поля боя");
+const broken12 = JSON.parse(serializeProject(bfRegen2.project)) as Record<string, unknown>;
+(broken12.maps as Record<string, Record<string, unknown>>)[bfChildId].battle = { spec: "мусор" };
+const repaired12 = deserializeProject(JSON.stringify(broken12));
+assert(repaired12.maps[bfChildId].battle === undefined, "миграция: битая спека поля боя отбрасывается без краха");
+// Спека переживает сериализацию
+const bfRoundtrip = deserializeProject(serializeProject(bfRegen2.project));
+assert(bfRoundtrip.maps[bfChildId].battle?.spec.seed === "bf-seed-1", "баттл: спека переживает сохранение");
 
 console.log(`\nВсе ${passed} проверок пройдены`);

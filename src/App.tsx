@@ -1,5 +1,7 @@
 import { useEffect } from "react";
 import { useAppStore } from "./state/store";
+import { countRegionContents } from "./core/project";
+import { battleSizeWarning } from "./core/generation/battleDetail";
 import Toolbar from "./components/Toolbar";
 import Breadcrumbs from "./components/Breadcrumbs";
 import TreePanel from "./components/TreePanel";
@@ -15,6 +17,39 @@ export default function App() {
   const branchConfirm = useAppStore((s) => s.branchConfirm);
   const resolveBranchOverwrite = useAppStore((s) => s.resolveBranchOverwrite);
   const battleRegionPreview = useAppStore((s) => s.battleRegionPreview);
+  const battleGenSummary = useAppStore((s) => {
+    const g = s.battleGen;
+    if (!g.center) return null;
+    const map = s.project.maps[s.activeMapId];
+    if (!map) return null;
+    const rect = {
+      x: g.center.x - g.size.width / 2,
+      y: g.center.y - g.size.height / 2,
+      width: g.size.width,
+      height: g.size.height,
+    };
+    const contents = countRegionContents(map, rect);
+    const warning = battleSizeWarning(
+      {
+        center: g.center,
+        size: g.size,
+        targetUnitsPerCell: g.targetUnitsPerCell,
+        seed: g.seed,
+        detail: g.detail,
+        typeMapping: g.typeMapping,
+      },
+      map.scale?.unitsPerCell,
+    );
+    return {
+      mapName: map.name,
+      rect,
+      primitives: contents.primitives.length,
+      markers: contents.markers.length,
+      warning,
+    };
+  });
+  const confirmBattleGenerate = useAppStore((s) => s.confirmBattleGenerate);
+  const cancelBattleGenerate = useAppStore((s) => s.cancelBattleGenerate);
   const battleMapName = useAppStore((s) => {
     const map = s.project.maps[s.activeMapId];
     return map ? `${map.name} — сцена` : "";
@@ -110,6 +145,11 @@ export default function App() {
         if (s.battleRegionRect) {
           e.preventDefault();
           s.cancelBattleConversion();
+          return;
+        }
+        if (s.battleGen.center || s.battleGen.rectPick) {
+          e.preventDefault();
+          s.cancelBattleGenerate();
           return;
         }
         if (s.tool === "ruler" && s.rulerPoints.length > 0) {
@@ -208,6 +248,23 @@ export default function App() {
         confirmLabel="Создать сцену"
         onConfirm={confirmBattleConversion}
         onCancel={cancelBattleConversion}
+      />
+      <ConfirmDialog
+        open={battleGenSummary !== null}
+        title="Сгенерировать поле боя?"
+        message={
+          battleGenSummary === null
+            ? ""
+            : `Будет создана дочерняя карта «${battleGenSummary.mapName} — поле боя» с включённой сеткой. ` +
+              `Участок ${battleGenSummary.rect.width}×${battleGenSummary.rect.height} ед. ` +
+              `Примитивов родителя в участке: ${battleGenSummary.primitives}, маркеров: ${battleGenSummary.markers}. ` +
+              `Их геометрия перейдёт в детализированный вид; родительская карта не изменится.` +
+              (battleGenSummary.warning ? ` ${battleGenSummary.warning}` : "")
+        }
+        confirmLabel="Создать поле боя"
+        danger={battleGenSummary?.warning != null}
+        onConfirm={confirmBattleGenerate}
+        onCancel={cancelBattleGenerate}
       />
     </div>
   );

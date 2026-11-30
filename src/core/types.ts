@@ -44,6 +44,33 @@ export interface MapScale {
   unitsPerCell?: number;
 }
 
+/* ---------- Генеративное поле боя (итерация 12) ---------- */
+
+/**
+ * Спека виртуального увеличения: участок родительской карты
+ * (центр + размер в её мировых единицах) превращается в детальную
+ * баттл-карту. Хранится на дочерней карте (map.battle) — это делает
+ * перегенерацию самодостаточной и миграцию тривиальной.
+ */
+export interface BattleFieldSpec {
+  center: Vec2;
+  size: { width: number; height: number };
+  /** Масштаб дочерней карты: единиц масштаба на клетку сетки. */
+  targetUnitsPerCell: number;
+  seed: string;
+  /** 0..1 — уровень детализации порождаемой местности. */
+  detail: number;
+  /** Типы легенды для генерируемых деталей (shape соответствует kind). */
+  typeMapping: { area: string; line: string; point: string };
+}
+
+/** Применение генеративного поля боя на дочерней карте. */
+export interface BattleApplication {
+  spec: BattleFieldSpec;
+  generationId: string;
+  appliedAt: string;
+}
+
 /* ---------- Подложка (итерация 11) ---------- */
 
 /**
@@ -106,6 +133,9 @@ export interface MapNode {
   grid?: GridSettings;
   /** Картинка-подложка (итерация 11). Только мастер, игроку не передаётся. */
   underlay?: UnderlaySettings;
+  /** Генеративное поле боя (итерация 12): дочерняя карта создана
+   * виртуальным увеличением участка родителя. */
+  battle?: BattleApplication;
   entities: Entity[];
   /** Нарисованные вручную примитивы (итерация 2). */
   primitives: Primitive[];

@@ -17,6 +17,8 @@ import {
   convertRegionToBattleMap,
   countRegionContents,
   createAreaPrimitive,
+  createBattleFieldMap,
+  regenerateBattleField,
   createLabelPrimitive,
   createLinePrimitive,
   createPointPrimitive,
@@ -107,6 +109,7 @@ import {
 } from "../core/tokens";
 import { pixelsToWorld, vectorizeContours } from "../core/vectorize";
 import type { UnderlaySettings } from "../core/types";
+import type { BattleFieldSpec } from "../core/types";
 
 /** Растровые данные data URL — для векторизации и предзагрузки рендера. */
 export function decodeImageDataUrl(dataUrl: string): Promise<{ width: number; height: number; data: Uint8ClampedArray }> {
@@ -489,6 +492,29 @@ export interface AppState {
   confirmBattleConversion: () => void;
   cancelBattleConversion: () => void;
 
+  /* Инструмент «Баттл»: режимы и генеративное поле боя (итерация 12) */
+  battleMode: "copy" | "generate";
+  setBattleMode: (mode: "copy" | "generate") => void;
+  /** Настройки и состояние режима «Сгенерировать поле боя». */
+  battleGen: {
+    center: Vec2 | null;
+    size: { width: number; height: number };
+    seed: string;
+    detail: number;
+    targetUnitsPerCell: number;
+    typeMapping: { area: string; line: string; point: string };
+    rectPick: boolean;
+  };
+  patchBattleGen: (patch: Partial<AppState["battleGen"]>) => void;
+  placeBattleCenter: (x: number, y: number) => void;
+  beginBattleRectPick: () => void;
+  /** Рамка drag-ом задала центр и размер (мировые координаты). */
+  setBattleRectWorld: (rect: { x: number; y: number; width: number; height: number }) => void;
+  cancelBattleGenerate: () => void;
+  confirmBattleGenerate: () => void;
+  /** Перегенерация существующего поля боя (одна запись истории). */
+  regenerateBattleMap: (mapId: MapId) => void;
+
   /* Подложка и векторизация (итерация 11) */
   /** Версия кэша картинок подложки: инкремент при загрузке изображения. */
   underlayVersion: number;
@@ -703,10 +729,13 @@ export const useAppStore = create<AppState>()((set, get) => {
 
     setTool: (tool) => {
       set({ tool, labelDraft: null });
-      // Рулетка, постановка токенов и незавершённая конвертация — сессионные
-      // режимы: при смене инструмента сбрасываются.
+      // Рулетка, постановка токенов, баттл-режимы и незавершённая
+      // конвертация — сессионные режимы: при смене инструмента сбрасываются.
       if (tool !== "ruler") set({ rulerPoints: [] });
-      if (tool !== "battle") set({ battleRegionRect: null, battleRegionPreview: null });
+      if (tool !== "battle") {
+        set({ battleRegionRect: null, battleRegionPreview: null });
+        set({ battleGen: { ...get().battleGen, center: null, rectPick: false } });
+      }
       set({ tokenPlacement: null });
       set({
         status:
@@ -796,6 +825,142 @@ export const useAppStore = create<AppState>()((set, get) => {
     },
 
     cancelBattleConversion: () => set({ battleRegionRect: null, battleRegionPreview: null }),
+
+    /* ---- Инструмент «Баттл»: генеративное поле боя (итерация 12) ---- */
+
+    battleMode: "copy",
+    battleGen: {
+      center: null,
+      size: { width: 100, height: 100 },
+      seed: `bf-${Date.now().toString(36)}`,
+      detail: 0.6,
+      targetUnitsPerCell: 5,
+      typeMapping: { area: "", line: "", point: "" },
+      rectPick: false,
+    },
+
+    setBattleMode: (mode) => {
+      const { project, activeMapId } = get();
+      const unitsPerCell = project.maps[activeMapId]?.scale?.unitsPerCell;
+      const baseWorld = 2000 / (unitsPerCell && unitsPerCell > 0 ? unitsPerCell : 1);
+      set({
+        battleMode: mode,
+        battleGen: {
+          ...get().battleGen,
+          center: null,
+          rectPick: false,
+          // Базовое поле 2×2 км в мировых единицах родителя.
+          size: { width: Math.round(baseWorld), height: Math.round(baseWorld) },
+        },
+      });
+    },
+
+    patchBattleGen: (patch) => set({ battleGen: { ...get().battleGen, ...patch } }),
+
+    placeBattleCenter: (x, y) => {
+      const { battleGen } = get();
+      if (battleGen.rectPick) return; // в режиме рамки центр задаёт drag
+      set({ battleGen: { ...battleGen, center: { x: Math.round(x), y: Math.round(y) } } });
+    },
+
+    beginBattleRectPick: () =>
+      set({ battleGen: { ...get().battleGen, rectPick: true, center: null } }),
+
+    setBattleRectWorld: (rect) => {
+      if (rect.width < 4 || rect.height < 4) {
+        set({ battleGen: { ...get().battleGen, rectPick: false } });
+        return;
+      }
+      set({
+        battleGen: {
+          ...get().battleGen,
+          rectPick: false,
+          center: { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) },
+          size: { width: Math.round(rect.width), height: Math.round(rect.height) },
+        },
+      });
+    },
+
+    cancelBattleGenerate: () =>
+      set({ battleGen: { ...get().battleGen, center: null, rectPick: false } }),
+
+    confirmBattleGenerate: () => {
+      const { project, activeMapId, battleGen } = get();
+      const parent = project.maps[activeMapId];
+      if (!parent || !battleGen.center) return;
+      const spec: BattleFieldSpec = {
+        center: battleGen.center,
+        size: {
+          width: Math.max(1, battleGen.size.width),
+          height: Math.max(1, battleGen.size.height),
+        },
+        targetUnitsPerCell: battleGen.targetUnitsPerCell,
+        seed: battleGen.seed.trim() || `bf-${Date.now().toString(36)}`,
+        detail: Math.max(0, Math.min(1, battleGen.detail)),
+        typeMapping: {
+          area:
+            battleGen.typeMapping.area ||
+            fallbackTypeForKind(project, "area")?.id ||
+            project.legend.find((t) => t.shape === "area")?.id ||
+            "",
+          line:
+            battleGen.typeMapping.line ||
+            fallbackTypeForKind(project, "line")?.id ||
+            project.legend.find((t) => t.shape === "line")?.id ||
+            "",
+          point:
+            battleGen.typeMapping.point ||
+            fallbackTypeForKind(project, "point")?.id ||
+            project.legend.find((t) => t.shape === "point")?.id ||
+            "",
+        },
+      };
+      try {
+        const result = createBattleFieldMap(project, activeMapId, spec);
+        withBranchGuard(() => {
+          applyNow(
+            result.project,
+            {
+              operationType: "map.battle.created",
+              description: `Создано поле боя: ${spec.size.width}×${spec.size.height} ед., примитивов: ${result.project.maps[result.mapId]?.primitives.length ?? 0}`,
+              mapId: activeMapId,
+              entityId: result.entityId,
+            },
+            `Поле боя «${parent.name} — поле боя» создано. ${result.warnings.join(" ")}`.trim(),
+          );
+          set({
+            battleGen: { ...get().battleGen, center: null, rectPick: false },
+            tool: "select",
+            selectedEntityId: result.entityId,
+            selectedPrimitiveIds: [],
+          });
+        });
+      } catch (e) {
+        set({ status: e instanceof Error ? e.message : "Не удалось создать поле боя" });
+      }
+    },
+
+    regenerateBattleMap: (mapId) => {
+      const { project } = get();
+      const map = project.maps[mapId];
+      if (!map?.battle) return;
+      try {
+        const result = regenerateBattleField(project, mapId);
+        withBranchGuard(() => {
+          applyNow(
+            result.project,
+            {
+              operationType: "map.battle.regenerated",
+              description: `Поле боя «${map.name}» перегенерировано: ${result.stats.parentAreas + result.stats.parentLines + result.stats.parentPoints} деталей родителя`,
+              mapId,
+            },
+            `Поле боя перегенерировано. ${result.warnings.join(" ")}`.trim(),
+          );
+        });
+      } catch (e) {
+        set({ status: e instanceof Error ? e.message : "Не удалось перегенерировать поле боя" });
+      }
+    },
 
     /* ---- Подложка и векторизация (итерация 11) ---- */
 
@@ -1811,6 +1976,7 @@ export const useAppStore = create<AppState>()((set, get) => {
         rulerPoints: [],
         battleRegionRect: null,
         battleRegionPreview: null,
+        battleGen: { ...get().battleGen, center: null, rectPick: false },
         selectedTokenId: null,
         tokenPlacement: null,
         status: `Открыта карта «${project.maps[id].name}»`,

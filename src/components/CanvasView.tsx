@@ -18,6 +18,7 @@ import {
 import type { MapView, Primitive, Vec2 } from "../core/types";
 import { useAppStore } from "../state/store";
 import FogControls from "./FogControls";
+import BattleControls from "./BattleControls";
 
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 20;
@@ -86,7 +87,7 @@ type DragState =
       curY: number;
     }
   | {
-      mode: "genbounds" | "battlerect";
+      mode: "genbounds" | "battlerect" | "battlegenrect";
       pointerId: number;
       startX: number;
       startY: number;
@@ -247,6 +248,7 @@ export default function CanvasView() {
   const battleRegionRect = useAppStore((s) => s.battleRegionRect);
   const selectedTokenId = useAppStore((s) => s.selectedTokenId);
   const underlayVersion = useAppStore((s) => s.underlayVersion);
+  const battleGen = useAppStore((s) => s.battleGen);
   const tool = useAppStore((s) => s.tool);
   const project = useAppStore((s) => s.project);
 
@@ -885,14 +887,28 @@ export default function CanvasView() {
       }
 
       // Рамка мультивыделения / области генерации / региона баттл-сцены.
-      if (drag?.mode === "band" || drag?.mode === "genbounds" || drag?.mode === "battlerect") {
+      if (drag?.mode === "band" || drag?.mode === "genbounds" || drag?.mode === "battlerect" || drag?.mode === "battlegenrect") {
         const x = Math.min(drag.startX, drag.curX);
         const y = Math.min(drag.startY, drag.curY);
         const bw = Math.abs(drag.curX - drag.startX);
         const bh = Math.abs(drag.curY - drag.startY);
         ctx.save();
-        ctx.strokeStyle = drag.mode === "genbounds" ? "#4f8cff" : drag.mode === "battlerect" ? "#c46bd8" : SELECTION_COLOR;
-        ctx.fillStyle = drag.mode === "genbounds" ? "rgba(79, 140, 255, 0.08)" : drag.mode === "battlerect" ? "rgba(196, 107, 216, 0.08)" : "rgba(240, 161, 60, 0.08)";
+        ctx.strokeStyle =
+          drag.mode === "genbounds"
+            ? "#4f8cff"
+            : drag.mode === "battlegenrect"
+              ? "#7fc46b"
+              : drag.mode === "battlerect"
+                ? "#c46bd8"
+                : SELECTION_COLOR;
+        ctx.fillStyle =
+          drag.mode === "genbounds"
+            ? "rgba(79, 140, 255, 0.08)"
+            : drag.mode === "battlegenrect"
+              ? "rgba(127, 196, 107, 0.08)"
+              : drag.mode === "battlerect"
+                ? "rgba(196, 107, 216, 0.08)"
+                : "rgba(240, 161, 60, 0.08)";
         ctx.lineWidth = 1;
         ctx.setLineDash([4, 4]);
         ctx.fillRect(x, y, bw, bh);
@@ -985,6 +1001,42 @@ export default function CanvasView() {
         ctx.restore();
       }
 
+      // Живой предпросмотр поля боя: центр + размер с подписью.
+      const battleCenter = state.tool === "battle" && state.battleMode === "generate" ? state.battleGen.center : null;
+      if (battleCenter && map) {
+        const g = state.battleGen;
+        const r = {
+          x: battleCenter.x - g.size.width / 2,
+          y: battleCenter.y - g.size.height / 2,
+          w: g.size.width,
+          h: g.size.height,
+        };
+        const a = toS({ x: r.x, y: r.y });
+        const b = toS({ x: r.x + r.w, y: r.y + r.h });
+        const unitsPerCell = map.scale?.unitsPerCell;
+        const label =
+          unitsPerCell && unitsPerCell > 0
+            ? `${Math.round((r.w * unitsPerCell) / 100) / 10}×${Math.round((r.h * unitsPerCell) / 100) / 10} км`
+            : `${Math.round(r.w)}×${Math.round(r.h)} ед`;
+        ctx.save();
+        ctx.strokeStyle = "#7fc46b";
+        ctx.fillStyle = "rgba(127, 196, 107, 0.07)";
+        ctx.setLineDash([8, 5]);
+        ctx.lineWidth = 1.5;
+        ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
+        ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
+        ctx.setLineDash([]);
+        const c = toS({ x: battleCenter.x, y: battleCenter.y });
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, 4, 0, Math.PI * 2);
+        ctx.fillStyle = "#7fc46b";
+        ctx.fill();
+        ctx.font = "12px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(label, (a.x + b.x) / 2, a.y - 8);
+        ctx.restore();
+      }
+
       if (map.entities.length === 0 && map.primitives.length === 0 && (map.tokens ?? []).length === 0) {
         ctx.font = "14px system-ui, sans-serif";
         ctx.textAlign = "center";
@@ -1028,7 +1080,7 @@ export default function CanvasView() {
 
   useEffect(() => {
     draw();
-  }, [project, selectedEntityId, selectedPrimitiveIds, selectedTokenId, underlayVersion, drawingDraft, generationPreview, generationBoundsRect, fogDraft, fogOverlayVisible, fogRadius, rulerPoints, battleRegionRect, tool, draw]);
+  }, [project, selectedEntityId, selectedPrimitiveIds, selectedTokenId, underlayVersion, battleGen, drawingDraft, generationPreview, generationBoundsRect, fogDraft, fogOverlayVisible, fogRadius, rulerPoints, battleRegionRect, tool, draw]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -1164,6 +1216,24 @@ export default function CanvasView() {
           return;
         case "battle":
           // Рамка региона → предпросмотр конвертации (подтверждение в диалоге).
+          if (state.battleMode === "generate") {
+            if (state.battleGen.rectPick) {
+              dragRef.current = {
+                mode: "battlegenrect",
+                pointerId: e.pointerId,
+                startX: pos.x,
+                startY: pos.y,
+                curX: pos.x,
+                curY: pos.y,
+              };
+              canvas.setPointerCapture(e.pointerId);
+              return;
+            }
+            // Клик задаёт центр поля боя.
+            state.placeBattleCenter(world.x, world.y);
+            draw();
+            return;
+          }
           dragRef.current = {
             mode: "battlerect",
             pointerId: e.pointerId,
@@ -1374,7 +1444,7 @@ export default function CanvasView() {
         drag.liveY = world.y;
         drag.moved = true;
         draw();
-      } else if (drag.mode === "band" || drag.mode === "genbounds" || drag.mode === "battlerect") {
+      } else if (drag.mode === "band" || drag.mode === "genbounds" || drag.mode === "battlerect" || drag.mode === "battlegenrect") {
         drag.curX = pos.x;
         drag.curY = pos.y;
         draw();
@@ -1456,6 +1526,22 @@ export default function CanvasView() {
           const wa = screenToWorld(x1, y1);
           const wb = screenToWorld(x2, y2);
           state.setBattleRegionRect({
+            x: Math.round(Math.min(wa.x, wb.x)),
+            y: Math.round(Math.min(wa.y, wb.y)),
+            width: Math.round(Math.abs(wb.x - wa.x)),
+            height: Math.round(Math.abs(wb.y - wa.y)),
+          });
+        }
+      }
+      if (drag.mode === "battlegenrect") {
+        const x1 = Math.min(drag.startX, pos.x);
+        const y1 = Math.min(drag.startY, pos.y);
+        const x2 = Math.max(drag.startX, pos.x);
+        const y2 = Math.max(drag.startY, pos.y);
+        if (x2 - x1 >= 8 && y2 - y1 >= 8) {
+          const wa = screenToWorld(x1, y1);
+          const wb = screenToWorld(x2, y2);
+          state.setBattleRectWorld({
             x: Math.round(Math.min(wa.x, wb.x)),
             y: Math.round(Math.min(wa.y, wb.y)),
             width: Math.round(Math.abs(wb.x - wa.x)),
@@ -1607,6 +1693,7 @@ export default function CanvasView() {
       <canvas ref={canvasRef} />
       {labelDraft && <LabelDraftInput x={labelDraft.x} y={labelDraft.y} worldToScreen={worldToScreen} />}
       {tool === "fog" && <FogControls />}
+      {tool === "battle" && <BattleControls />}
     </div>
   );
 }
