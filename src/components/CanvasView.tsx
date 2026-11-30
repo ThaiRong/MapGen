@@ -9,12 +9,9 @@ import {
   pathLength,
 } from "../core/grid";
 import { drawIcon } from "../core/icons";
-import {
-  renderTokenCommands,
-  tokenCommands,
-  tokenRotationDeg,
-  type TokenEntity,
-} from "../core/tokens";
+import { type TokenEntity } from "../core/tokens";
+import { getCachedImage } from "./imageCache";
+import { drawTokenBadge, drawTokenFigure, drawTokenLabel } from "./tokenRender";
 import type { MapView, Primitive, Vec2 } from "../core/types";
 import { useAppStore } from "../state/store";
 import FogControls from "./FogControls";
@@ -700,10 +697,18 @@ export default function CanvasView() {
           drawIcon(ctx, e.iconId, s.x, s.y, MARKER_RADIUS - 1, "#ffffff");
         }
 
-        ctx.font = "12px system-ui, sans-serif";
-        ctx.textAlign = "center";
-        ctx.fillStyle = "#d7d9e0";
-        ctx.fillText(e.label, s.x, s.y - MARKER_RADIUS - 6);
+        // Подпись маркера (итерация 13.2): опция, над/под, размер.
+        if (e.labelShow !== false) {
+          const mSize = e.labelSize ?? 12;
+          ctx.font = `${mSize}px system-ui, sans-serif`;
+          ctx.textAlign = "center";
+          ctx.fillStyle = "#d7d9e0";
+          ctx.fillText(
+            e.label,
+            s.x,
+            e.labelPos === "below" ? s.y + MARKER_RADIUS + mSize : s.y - MARKER_RADIUS - 6,
+          );
+        }
 
         // Пометка «скрыто от игрока» — красное пунктирное кольцо (итерация 8.4).
         if (e.playerVisible === false) {
@@ -743,21 +748,32 @@ export default function CanvasView() {
         ctx.strokeStyle = t.id === state.selectedTokenId ? SELECTION_COLOR : t.spec.palette.trim;
         ctx.lineWidth = t.id === state.selectedTokenId ? 2.5 : 1.5;
         ctx.stroke();
-        // Фигура: детерминированный образ из команд.
-        renderTokenCommands(ctx, tokenCommands(t.spec, tokenState), {
+        // Фигура: процедурный образ или импортированная картинка (итерация 13).
+        drawTokenFigure(ctx, {
           x: c.x,
           y: c.y,
-          sizePx: radiusPx * 2,
-          rotationDeg: tokenRotationDeg(tokenState, t.rotation),
+          radiusPx,
+          spec: t.spec,
+          state: tokenState,
+          ownRotation: t.rotation,
           grayscale: tokenState?.grayscale === true,
+          getImage: (url) =>
+            getCachedImage(url, () => {
+              useAppStore.getState().bumpUnderlayVersion();
+            }),
         });
         ctx.restore();
 
-        // Подпись.
-        ctx.font = "11px system-ui, sans-serif";
-        ctx.textAlign = "center";
-        ctx.fillStyle = t.id === state.selectedTokenId ? SELECTION_COLOR : "#d7d9e0";
-        ctx.fillText(t.name, c.x, c.y - radiusPx - 8);
+        // Бейдж стека (итерация 13.1).
+        drawTokenBadge(ctx, c.x, c.y, radiusPx, Math.max(1, Math.round(t.count ?? 1)));
+
+        // Подпись: опция, положение над/под, размер (итерация 13.2).
+        drawTokenLabel(ctx, c.x, c.y, radiusPx, t.name, {
+          show: t.labelShow !== false,
+          pos: t.labelPos === "below" ? "below" : "above",
+          size: t.labelSize ?? 11,
+          color: t.id === state.selectedTokenId ? SELECTION_COLOR : "#d7d9e0",
+        });
 
         // Пометка «скрыто от игрока» — красное пунктирное кольцо.
         if (t.playerVisible === false) {

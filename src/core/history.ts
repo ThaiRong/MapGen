@@ -36,7 +36,9 @@ export type OperationType =
   | "token.moved"
   | "token.updated"
   | "token.deleted"
+  | "token.label"
   | "tokenState.changed"
+  | "marker.label"
   | "underlay.changed"
   | "underlay.vectorized"
   | "fog.changed"
@@ -246,7 +248,9 @@ const OPERATION_TYPES = new Set<string>([
   "token.moved",
   "token.updated",
   "token.deleted",
+  "token.label",
   "tokenState.changed",
+  "marker.label",
   "underlay.changed",
   "underlay.vectorized",
   "fog.changed",

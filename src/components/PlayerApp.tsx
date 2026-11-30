@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
 import type { PlayerFeedPayload } from "../core/playerFeed";
 import { PLAYER_FEED_EVENT, PLAYER_READY_EVENT } from "../core/playerFeed";
-import { renderTokenCommands, tokenCommands, tokenRotationDeg } from "../core/tokens";
 import type { LegendType, Vec2 } from "../core/types";
+import { getCachedImage } from "./imageCache";
+import { drawTokenBadge, drawTokenFigure, drawTokenLabel } from "./tokenRender";
 
 /**
  * Окно игрока (итерация 8): только просмотр отфильтрованной проекции.
@@ -146,12 +147,15 @@ export default function PlayerApp() {
       ctx.lineWidth = 2;
       ctx.strokeStyle = "#0d0e12";
       ctx.stroke();
-      ctx.font = "12px system-ui, sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillStyle = "#d7d9e0";
-      ctx.fillText(m.label, s.x, s.y - 12);
+      if (m.labelShow) {
+        ctx.font = `${m.labelSize}px system-ui, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#d7d9e0";
+        ctx.fillText(m.label, s.x, m.labelPos === "below" ? s.y + 6 + m.labelSize : s.y - 12);
+      }
     }
-    // Токены (итерация 10): процедурный образ + трансформация состояния.
+    // Токены (итерация 10): процедурный образ или импортированная картинка
+    // (13.3) + трансформации состояния; подписи и бейджи стека (13.1–13.2).
     for (const t of current.projection.tokens) {
       const s = toS({ x: t.x, y: t.y });
       const radiusPx = Math.max(6, (t.worldDiameter / 2) * view.zoom);
@@ -163,18 +167,24 @@ export default function PlayerApp() {
       ctx.strokeStyle = t.spec.palette.trim;
       ctx.lineWidth = 1.5;
       ctx.stroke();
-      renderTokenCommands(ctx, tokenCommands(t.spec, t.state), {
+      drawTokenFigure(ctx, {
         x: s.x,
         y: s.y,
-        sizePx: radiusPx * 2,
-        rotationDeg: tokenRotationDeg(t.state, t.rotation),
+        radiusPx,
+        spec: t.spec,
+        state: t.state,
+        ownRotation: t.rotation,
         grayscale: t.state?.grayscale === true,
+        getImage: (url) => getCachedImage(url, draw),
       });
       ctx.restore();
-      ctx.font = "11px system-ui, sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillStyle = "#d7d9e0";
-      ctx.fillText(t.name, s.x, s.y - radiusPx - 6);
+      drawTokenBadge(ctx, s.x, s.y, radiusPx, t.count);
+      drawTokenLabel(ctx, s.x, s.y, radiusPx, t.name, {
+        show: t.labelShow,
+        pos: t.labelPos,
+        size: t.labelSize,
+        color: "#d7d9e0",
+      });
     }
   };
 

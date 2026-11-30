@@ -60,6 +60,9 @@ import {
   ensureSchemeContourType,
   createBattleFieldMap,
   regenerateBattleField,
+  splitTokenStack,
+  stackTokens,
+  updateMarkerLabel,
   setMapView,
   setMapFog,
   setMarkerPlayerVisible,
@@ -111,9 +114,12 @@ import {
   renderTokenCommands,
   saveTokenLibrary,
   specFromSeed,
+  specFromImage,
+  trimImageData,
   tokenCommands,
   tokenRotationDeg,
   tryValidateTokenEntity,
+  tryValidateTokenSpec,
 } from "../src/core/tokens";
 import {
   pixelsToWorld,
@@ -2199,5 +2205,141 @@ assert(repaired12.maps[bfChildId].battle === undefined, "миграция: би�
 // Спека переживает сериализацию
 const bfRoundtrip = deserializeProject(serializeProject(bfRegen2.project));
 assert(bfRoundtrip.maps[bfChildId].battle?.spec.seed === "bf-seed-1", "баттл: спека переживает сохранение");
+
+// 60. Итерация 13: стек токенов, подписи, импорт образов
+// 60.1 Произвольное количество: count, разворачивание, сборка
+let pstack = createProject("Стек");
+const stSpec = specFromSeed("stack-seed", "stok", "Пехотинец", tsNow);
+const stAdd = addToken(pstack, pstack.rootMapId, stSpec, 100, 100);
+pstack = stAdd.project;
+const stTokenId = stAdd.tokenId;
+pstack = updateToken(pstack, pstack.rootMapId, stTokenId, { count: 12 });
+assert(pstack.maps[pstack.rootMapId].tokens![0].count === 12, "стек: count=12 задан");
+const stSplit = splitTokenStack(pstack, pstack.rootMapId, stTokenId);
+pstack = stSplit.project;
+assert(pstack.maps[pstack.rootMapId].tokens!.length === 12, "стек: развёрнут в 12 экземпляров");
+assert(pstack.maps[pstack.rootMapId].tokens!.every((t) => (t.count ?? 1) === 1), "стек: каждый экземпляр count=1");
+assert(
+  pstack.maps[pstack.rootMapId].tokens!.every((t) => t.spec.id === stSpec.id),
+  "стек: экземпляры сохраняют спеку образа",
+);
+// Раскладка со снапом к сетке: шаг = размер ячейки
+pstack = setMapGrid(pstack, pstack.rootMapId, { ...gridOn, type: "square", size: 40, snap: true });
+const stAddSnap = addToken(pstack, pstack.rootMapId, stSpec, 500, 500);
+let pstackSnap = updateToken(stAddSnap.project, pstack.rootMapId, stAddSnap.tokenId, { count: 5 });
+const stSplit2 = splitTokenStack(pstackSnap, pstack.rootMapId, stAddSnap.tokenId);
+pstackSnap = stSplit2.project;
+const stSnapped = pstackSnap.maps[pstack.rootMapId].tokens!.filter((t) => t.spec.id === stSpec.id && t.x !== 100);
+const stBase = stSnapped.find((t) => t.x === 500 && t.y === 500)!;
+const stOther = stSnapped.find((t) => t !== stBase)!;
+assert(Math.hypot(stOther.x - stBase.x, stOther.y - stBase.y) >= 39.9, "стек: раскладка по клеткам сетки со снапом");
+// Сборка: 12 однотипных → один стек с count=12
+const stAllIds = pstack.maps[pstack.rootMapId].tokens!.filter((t) => t.spec.id === stSpec.id).map((t) => t.id);
+const stMerged = stackTokens(pstack, pstack.rootMapId, stAllIds);
+pstack = stMerged.project;
+const stMergedTokens = pstack.maps[pstack.rootMapId].tokens!.filter((t) => t.spec.id === stSpec.id);
+assert(stMergedTokens.length === 1 && stMergedTokens[0].count === stAllIds.length, "стек: сборка в один экземпляр с count=сумма");
+// Защита: locked не собирается
+{
+  const base = createProject("Стек-locked");
+  const a1 = addToken(base, base.rootMapId, stSpec, 0, 0);
+  let cur = a1.project;
+  const a2 = addToken(cur, cur.rootMapId, stSpec, 40, 0);
+  cur = a2.project;
+  cur = updateToken(cur, cur.rootMapId, a2.tokenId, { locked: true });
+  let threwLocked = false;
+  try {
+    stackTokens(cur, cur.rootMapId, [a1.tokenId, a2.tokenId]);
+  } catch {
+    threwLocked = true;
+  }
+  assert(threwLocked, "стек: заблокированные токены нельзя собрать");
+}
+// Разные спеки не собираются
+{
+  const base2 = createProject("Стек-разные");
+  const b1 = addToken(base2, base2.rootMapId, stSpec, 0, 0);
+  const otherSpec = specFromSeed("другой", "stok2", "Другой", tsNow);
+  const b2 = addToken(b1.project, b1.project.rootMapId, otherSpec, 40, 0);
+  let threwDiff = false;
+  try {
+    stackTokens(b2.project, b2.project.rootMapId, [b1.tokenId, b2.tokenId]);
+  } catch {
+    threwDiff = true;
+  }
+  assert(threwDiff, "стек: разные образы не собираются");
+}
+// 60.2 Миграция: старые токены без count/подписей открываются
+const legacy13 = JSON.parse(serializeProject(createProject("Старый 13"))) as Record<string, unknown>;
+const legacy13Maps = legacy13.maps as Record<string, Record<string, unknown>>;
+const legacy13Spec = tryValidateTokenSpec(specFromSeed("mig", "m", "М", tsNow))!;
+legacy13Maps[legacy13.rootMapId as string].tokens = [
+  { id: "old-tok", kind: "token", name: "Старый", spec: legacy13Spec, stateId: "stand", x: 0, y: 0, rotation: 0, sizeCells: 1, locked: false, createdAt: tsNow, updatedAt: tsNow },
+];
+const migrated13 = deserializeProject(JSON.stringify(legacy13));
+const migToken = migrated13.maps[migrated13.rootMapId].tokens![0];
+assert((migToken.count ?? 1) === 1 && migToken.labelShow === undefined, "миграция: старый токен без count/подписей — дефолты");
+// 60.3 Подписи в проекции: видимый токен несёт подпись, скрытый — нет
+let plabel = createProject("Подписи");
+const lbAdd = addToken(plabel, plabel.rootMapId, stSpec, 100, 100);
+plabel = lbAdd.project;
+plabel = updateToken(plabel, plabel.rootMapId, lbAdd.tokenId, { labelShow: true, labelPos: "below", labelSize: 14 });
+const lbLoc = addLocation(plabel, plabel.rootMapId, 300, 100);
+plabel = lbLoc.project;
+plabel = updateMarkerLabel(plabel, plabel.rootMapId, lbLoc.entityId, { labelShow: false, labelPos: "below", labelSize: 10 });
+let lbProj = projectForPlayer(plabel.maps[plabel.rootMapId], plabel.tokenStates);
+assert(lbProj.tokens.length === 1 && lbProj.tokens[0].labelShow && lbProj.tokens[0].labelPos === "below" && lbProj.tokens[0].labelSize === 14, "подписи: поля токена в проекции");
+assert(lbProj.markers.length === 1 && lbProj.markers[0].labelShow === false && lbProj.markers[0].labelPos === "below", "подписи: флаги маркера в проекции");
+// Подпись/токен скрыты — не попадают в проекцию вообще
+plabel = updateToken(plabel, plabel.rootMapId, lbAdd.tokenId, { playerVisible: false });
+lbProj = projectForPlayer(plabel.maps[plabel.rootMapId], plabel.tokenStates);
+assert(lbProj.tokens.length === 0, "подписи: скрытый токен не попадает в проекцию");
+// 60.4 Импорт образов: обрезка полей, спека, снапшот, изоляция от игрока
+// trim: контент 10×10 в центре растра 32×32 с прозрачным полем
+const trimRaster = new Uint8ClampedArray(32 * 32 * 4);
+for (let i = 0; i < 32 * 32; i += 1) {
+  trimRaster[i * 4] = 0;
+  trimRaster[i * 4 + 1] = 0;
+  trimRaster[i * 4 + 2] = 0;
+  trimRaster[i * 4 + 3] = 0;
+}
+for (let y = 10; y < 20; y += 1) {
+  for (let x = 10; x < 20; x += 1) {
+    const i = (y * 32 + x) * 4;
+    trimRaster[i] = 200;
+    trimRaster[i + 1] = 50;
+    trimRaster[i + 2] = 50;
+    trimRaster[i + 3] = 255;
+  }
+}
+const trimBox = trimImageData({ width: 32, height: 32, data: trimRaster });
+assert(trimBox !== null && trimBox.x === 10 && trimBox.y === 10 && trimBox.width === 10 && trimBox.height === 10, "импорт: обрезка прозрачных полей");
+const uniformRaster = new Uint8ClampedArray(16 * 16 * 4).fill(0);
+for (let i = 3; i < uniformRaster.length; i += 4) uniformRaster[i] = 255;
+assert(trimImageData({ width: 16, height: 16, data: uniformRaster }) === null, "импорт: однородное изображение — обрезать нечего");
+// Спека изображения валидируется; битая отбрасывается
+const imgSpec = specFromImage("img-1", "Оборотень", "data:image/png;base64,QUJD", 64, 48, tsNow);
+assert(imgSpec.image?.width === 64 && tryValidateTokenSpec(imgSpec)?.image?.dataUrl === "data:image/png;base64,QUJD", "импорт: спека образа валидна");
+const badImgSpec = { ...imgSpec, image: { dataUrl: "не-data-url", width: 10, height: 10 } };
+assert(tryValidateTokenSpec(badImgSpec)?.image === undefined, "импорт: битый data URL отбрасывается");
+// Снапшот образа в экземпляре: удаление из базы не ломает карту (как со спекой)
+let pimg = createProject("Образ");
+const imgAdd = addToken(pimg, pimg.rootMapId, imgSpec, 100, 100);
+pimg = imgAdd.project;
+assert(pimg.maps[pimg.rootMapId].tokens![0].spec.image?.dataUrl === "data:image/png;base64,QUJD", "импорт: образ встроен в экземпляр (снапшот)");
+const imgRoundtrip = deserializeProject(serializeProject(pimg));
+assert(imgRoundtrip.maps[imgRoundtrip.rootMapId].tokens![0].spec.image?.width === 64, "импорт: образ переживает сохранение");
+// Изоляция: скрытый токен с образом не утаскивает data URL в проекцию
+let imgProj = projectForPlayer(pimg.maps[pimg.rootMapId], pimg.tokenStates);
+assert(JSON.stringify(imgProj).includes("data:image/png;base64,QUJD"), "импорт: видимый токен несёт образ в проекцию");
+pimg = updateToken(pimg, pimg.rootMapId, imgAdd.tokenId, { playerVisible: false });
+imgProj = projectForPlayer(pimg.maps[pimg.rootMapId], pimg.tokenStates);
+assert(imgProj.tokens.length === 0 && !JSON.stringify(imgProj).includes("data:image"), "импорт: скрытый токен — data URL не уходит в player:feed");
+// 60.5 История: count/подписи откатываются
+let h13 = createHistory(plabel);
+const h13After = updateToken(plabel, plabel.rootMapId, lbAdd.tokenId, { count: 7 });
+h13 = record(h13, makeEntry({ operationType: "token.updated", description: "count=7" }, h13After));
+const h13Undo = undo(h13);
+assert(h13Undo !== null && (h13Undo.project.maps[h13Undo.project.rootMapId].tokens!.find((t) => t.id === lbAdd.tokenId)?.count ?? 1) !== 7, "стек: undo откатывает count");
 
 console.log(`\nВсе ${passed} проверок пройдены`);

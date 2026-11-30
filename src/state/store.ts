@@ -43,6 +43,9 @@ import {
   movePrimitiveVertex,
   insertPrimitiveVertex,
   moveToken as moveTokenCore,
+  splitTokenStack as splitTokenStackCore,
+  stackTokens as stackTokensCore,
+  updateMarkerLabel,
   NEW_LOCATION_NAME,
   renameMap,
   renameMarker,
@@ -470,6 +473,12 @@ export interface AppState {
   deleteTokenById: (tokenId: EntityId) => void;
   duplicateTokenById: (tokenId: EntityId) => void;
   squadTokensById: (tokenId: EntityId) => void;
+  /** Развернуть стек в N отдельных экземпляров (итерация 13.1). */
+  splitTokenStackById: (tokenId: EntityId) => void;
+  /** Собрать однотипные экземпляры карты в стек (итерация 13.1). */
+  stackSameTokensById: (tokenId: EntityId) => void;
+  /** Подпись маркера на холсте (итерация 13.2). */
+  updateMarkerLabelById: (mapId: MapId, entityId: EntityId, patch: import("../core/project").MarkerLabelPatch) => void;
   createTokenState: (state: TokenStateDef) => void;
   changeTokenState: (stateId: string, patch: Partial<Omit<TokenStateDef, "id">>) => void;
   removeTokenState: (stateId: string) => void;
@@ -1227,6 +1236,81 @@ export const useAppStore = create<AppState>()((set, get) => {
       } catch (e) {
         set({ status: e instanceof Error ? e.message : "Не удалось собрать отряд" });
       }
+    },
+
+    splitTokenStackById: (tokenId) => {
+      const { project, activeMapId } = get();
+      const map = project.maps[activeMapId];
+      const token = map && (map.tokens ?? []).find((t) => t.id === tokenId);
+      if (!map || !token) return;
+      try {
+        const result = splitTokenStackCore(project, activeMapId, tokenId);
+        withBranchGuard(() => {
+          applyNow(
+            result.project,
+            {
+              operationType: "token.updated",
+              description: `Стек «${token.name}» (×${token.count ?? 1}) развёрнут в ${result.createdIds.length} экземпляров`,
+              mapId: activeMapId,
+              entityId: tokenId,
+            },
+            `Стек развёрнут: ${result.createdIds.length} экземпляров`,
+          );
+          set({ selectedTokenId: tokenId });
+        });
+      } catch (e) {
+        set({ status: e instanceof Error ? e.message : "Не удалось развернуть стек" });
+      }
+    },
+
+    stackSameTokensById: (tokenId) => {
+      const { project, activeMapId } = get();
+      const map = project.maps[activeMapId];
+      const token = map && (map.tokens ?? []).find((t) => t.id === tokenId);
+      if (!map || !token) return;
+      // Собираем все НЕзаблокированные токены с идентичной спекой и состоянием.
+      const ids = (map.tokens ?? [])
+        .filter((t) => !t.locked && t.spec.id === token.spec.id && t.stateId === token.stateId)
+        .map((t) => t.id);
+      if (ids.length < 2) {
+        set({ status: "На карте нет других однотипных токенов для сборки в стек" });
+        return;
+      }
+      try {
+        const result = stackTokensCore(project, activeMapId, ids);
+        withBranchGuard(() => {
+          applyNow(
+            result.project,
+            {
+              operationType: "token.updated",
+              description: `Собран стек «${token.name}»: ${result.stacked} токенов → один (×${result.project.maps[activeMapId]?.tokens?.find((t) => t.id === result.tokenId)?.count ?? 1})`,
+              mapId: activeMapId,
+              entityId: result.tokenId,
+            },
+            "Однотипные токены собраны в стек",
+          );
+          set({ selectedTokenId: result.tokenId });
+        });
+      } catch (e) {
+        set({ status: e instanceof Error ? e.message : "Не удалось собрать стек" });
+      }
+    },
+
+    updateMarkerLabelById: (mapId, entityId, patch) => {
+      const { project } = get();
+      const map = project.maps[mapId];
+      const entity = map?.entities.find((e) => e.id === entityId);
+      if (!map || !entity) return;
+      apply(
+        updateMarkerLabel(project, mapId, entityId, patch),
+        {
+          operationType: "marker.label",
+          description: `Подпись маркера «${entity.label}» изменена`,
+          mapId,
+          entityId,
+          coalesceKey: `markerLabel:${entityId}`,
+        },
+      );
     },
 
     createTokenState: (state) => {

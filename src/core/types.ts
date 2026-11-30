@@ -192,6 +192,10 @@ export interface LocationLinkEntity {
   kindId?: string;
   /** Иконка из библиотеки (итерация 10.1, id вида "g3.m1"). */
   iconId?: string;
+  /** Подпись на холсте (итерация 13): по умолчанию показана (label). */
+  labelShow?: boolean;
+  labelPos?: "above" | "below";
+  labelSize?: number;
   /** Флаг «показывать игрокам» (итерация 7/8); по умолчанию true. */
   playerVisible?: boolean;
   createdAt: string;

@@ -56,6 +56,12 @@ export interface PlayerToken {
   sizeCells: number;
   /** Диаметр основания в мировых единицах (размер × клетка сетки). */
   worldDiameter: number;
+  /** Стек (итерация 13): >1 — бейдж с числом. */
+  count: number;
+  /** Подпись на холсте (итерация 13). */
+  labelShow: boolean;
+  labelPos: "above" | "below";
+  labelSize: number;
   state: TokenStateDef | undefined;
 }
 
@@ -63,7 +69,16 @@ export interface PlayerProjection {
   id: string;
   name: string;
   primitives: Primitive[];
-  markers: { id: string; x: number; y: number; label: string; targetMapId: string }[];
+  markers: {
+    id: string;
+    x: number;
+    y: number;
+    label: string;
+    targetMapId: string;
+    labelShow: boolean;
+    labelPos: "above" | "below";
+    labelSize: number;
+  }[];
   tokens: PlayerToken[];
 }
 
@@ -80,7 +95,16 @@ export function projectForPlayer(map: MapNode, tokenStates: TokenStateDef[] = de
     primitives: map.primitives.filter((p) => primitiveVisibleToPlayer(map, p)),
     markers: map.entities
       .filter((e) => markerVisibleToPlayer(map, e.x, e.y, e.playerVisible))
-      .map((e) => ({ id: e.id, x: e.x, y: e.y, label: e.label, targetMapId: e.targetMapId })),
+      .map((e) => ({
+        id: e.id,
+        x: e.x,
+        y: e.y,
+        label: e.label,
+        targetMapId: e.targetMapId,
+        labelShow: e.labelShow !== false,
+        labelPos: (e.labelPos === "below" ? "below" : "above") as "above" | "below",
+        labelSize: typeof e.labelSize === "number" ? e.labelSize : 12,
+      })),
     tokens: (map.tokens ?? [])
       .filter((t) => tokenVisibleToPlayer(map, t))
       .map((t) => ({
@@ -93,6 +117,10 @@ export function projectForPlayer(map: MapNode, tokenStates: TokenStateDef[] = de
         rotation: t.rotation,
         sizeCells: t.sizeCells,
         worldDiameter: t.sizeCells * (map.grid?.size ?? 40),
+        count: Math.max(1, Math.round(t.count ?? 1)),
+        labelShow: t.labelShow !== false,
+        labelPos: (t.labelPos === "below" ? "below" : "above") as "above" | "below",
+        labelSize: typeof t.labelSize === "number" ? t.labelSize : 11,
         state: stateById.get(t.stateId),
       })),
   };

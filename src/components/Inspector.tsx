@@ -377,6 +377,7 @@ function MarkerInspector() {
   const deleteSelectedMarker = useAppStore((s) => s.deleteSelectedMarker);
   const setMarkerKindById = useAppStore((s) => s.setMarkerKindById);
   const setMarkerIconById = useAppStore((s) => s.setMarkerIconById);
+  const updateMarkerLabelById = useAppStore((s) => s.updateMarkerLabelById);
   const setMarkerPlayerVisibleById = useAppStore((s) => s.setMarkerPlayerVisibleById);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const labelRef = useRef<HTMLInputElement>(null);
@@ -445,6 +446,51 @@ function MarkerInspector() {
           </select>
         </div>
       </div>
+      <div className="field">
+        <label>
+          <input
+            type="checkbox"
+            checked={marker.labelShow !== false}
+            onChange={(e) => updateMarkerLabelById(activeMapId, marker.id, { labelShow: e.target.checked })}
+          />{" "}
+          Подпись на холсте
+        </label>
+      </div>
+      {marker.labelShow !== false && (
+        <div className="field-row">
+          <div className="field">
+            <label>Положение</label>
+            <select
+              value={marker.labelPos === "below" ? "below" : "above"}
+              onChange={(e) =>
+                updateMarkerLabelById(activeMapId, marker.id, {
+                  labelPos: e.target.value === "below" ? "below" : "above",
+                })
+              }
+            >
+              <option value="above">Над маркером</option>
+              <option value="below">Под маркером</option>
+            </select>
+          </div>
+          <div className="field">
+            <label>Размер</label>
+            <input
+              key={`${marker.id}:ls:${marker.labelSize ?? 12}`}
+              type="number"
+              min={8}
+              max={32}
+              defaultValue={marker.labelSize ?? 12}
+              onBlur={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v) && v >= 8) updateMarkerLabelById(activeMapId, marker.id, { labelSize: v });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              }}
+            />
+          </div>
+        </div>
+      )}
       <div className="field">
         <label>ID маркера</label>
         <div className="value">{marker.id}</div>
@@ -766,6 +812,8 @@ function TokenInspector({ tokenId }: { tokenId: string }) {
   const deleteTokenById = useAppStore((s) => s.deleteTokenById);
   const duplicateTokenById = useAppStore((s) => s.duplicateTokenById);
   const squadTokensById = useAppStore((s) => s.squadTokensById);
+  const splitTokenStackById = useAppStore((s) => s.splitTokenStackById);
+  const stackSameTokensById = useAppStore((s) => s.stackSameTokensById);
   const createTokenState = useAppStore((s) => s.createTokenState);
   const removeTokenState = useAppStore((s) => s.removeTokenState);
   const clearSelection = useAppStore((s) => s.clearSelection);
@@ -820,6 +868,70 @@ function TokenInspector({ tokenId }: { tokenId: string }) {
           ))}
         </div>
       </div>
+
+      <div className="field">
+        <label>Количество (стек)</label>
+        <input
+          key={`${token.id}:count:${token.count ?? 1}`}
+          type="number"
+          min={1}
+          max={999}
+          defaultValue={token.count ?? 1}
+          onBlur={(e) => {
+            const v = Number(e.target.value);
+            if (Number.isFinite(v) && v >= 1 && v !== (token.count ?? 1)) {
+              updateTokenProps(token.id, { count: v });
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+          }}
+        />
+      </div>
+
+      <div className="field">
+        <label>
+          <input
+            type="checkbox"
+            checked={token.labelShow !== false}
+            onChange={(e) => updateTokenProps(token.id, { labelShow: e.target.checked })}
+          />{" "}
+          Подпись на холсте
+        </label>
+      </div>
+      {token.labelShow !== false && (
+        <div className="field-row">
+          <div className="field">
+            <label>Положение</label>
+            <select
+              value={token.labelPos === "below" ? "below" : "above"}
+              onChange={(e) =>
+                updateTokenProps(token.id, { labelPos: e.target.value === "below" ? "below" : "above" })
+              }
+            >
+              <option value="above">Над токеном</option>
+              <option value="below">Под токеном</option>
+            </select>
+          </div>
+          <div className="field">
+            <label>Размер</label>
+            <input
+              key={`${token.id}:ls:${token.labelSize ?? 11}`}
+              type="number"
+              min={8}
+              max={32}
+              defaultValue={token.labelSize ?? 11}
+              onBlur={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v) && v >= 8) updateTokenProps(token.id, { labelSize: v });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       <div className="field">
         <label>Поворот: {Math.round(token.rotation)}°</label>
@@ -886,6 +998,16 @@ function TokenInspector({ tokenId }: { tokenId: string }) {
         <button onClick={() => duplicateTokenById(token.id)}>Дублировать</button>
         <button title="Оригинал + 3 копии квадратом" onClick={() => squadTokensById(token.id)}>
           Отряд ×4
+        </button>
+        <button
+          disabled={(token.count ?? 1) <= 1}
+          title="Развернуть стек в отдельные экземпляры по сетке"
+          onClick={() => splitTokenStackById(token.id)}
+        >
+          Развернуть стек ({token.count ?? 1})
+        </button>
+        <button title="Собрать все однотипные токены карты в один стек" onClick={() => stackSameTokensById(token.id)}>
+          Собрать однотипные в стек
         </button>
         <button className="danger" disabled={token.locked} onClick={() => setConfirmDelete(true)}>
           Удалить токен

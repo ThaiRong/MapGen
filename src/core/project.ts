@@ -939,7 +939,19 @@ export function moveToken(
 }
 
 export type TokenPatch = Partial<
-  Pick<TokenEntity, "name" | "stateId" | "rotation" | "sizeCells" | "playerVisible" | "locked">
+  Pick<
+    TokenEntity,
+    | "name"
+    | "stateId"
+    | "rotation"
+    | "sizeCells"
+    | "count"
+    | "labelShow"
+    | "labelPos"
+    | "labelSize"
+    | "playerVisible"
+    | "locked"
+  >
 >;
 
 export function updateToken(
@@ -962,11 +974,139 @@ export function updateToken(
   if (clean.sizeCells !== undefined) {
     clean.sizeCells = Math.max(0.5, Math.min(20, Number(clean.sizeCells) || 1));
   }
+  if (clean.count !== undefined) {
+    clean.count = Math.max(1, Math.min(999, Math.round(Number(clean.count) || 1)));
+  }
+  if (clean.labelSize !== undefined) {
+    clean.labelSize = Math.max(8, Math.min(32, Number(clean.labelSize) || 12));
+  }
+  if (clean.labelPos !== undefined && clean.labelPos !== "below") {
+    clean.labelPos = "above";
+  }
   return replaceToken(
     project,
     mapId,
     tokensOf(map).map((t) => (t.id === tokenId ? { ...t, ...clean, updatedAt: now() } : t)),
   );
+}
+
+/**
+ * Развернуть стек: токен с count=N заменяется N отдельными экземплярами.
+ * Раскладка: по клеткам сетки при включённом снапе, компактной решёткой
+ * рядом — без него. Одна запись истории.
+ */
+export function splitTokenStack(
+  project: Project,
+  mapId: MapId,
+  tokenId: EntityId,
+): { project: Project; createdIds: EntityId[] } {
+  const map = project.maps[mapId];
+  const token = map && tokensOf(map).find((t) => t.id === tokenId);
+  if (!map || !token) throw new Error("Токен не найден");
+  const n = Math.max(1, Math.min(999, Math.round(token.count ?? 1)));
+  if (n <= 1) throw new Error("Стек из одного токена разворачивать нечего");
+  const ts = now();
+  const snap = map.grid?.enabled && map.grid.snap;
+  const step = snap && map.grid ? map.grid.size : Math.max(16, token.sizeCells * (map.grid?.size ?? 40) * 1.1);
+  // Спиральные смещения: первый экземпляр остаётся на месте стека.
+  const offsets: { dx: number; dy: number }[] = [{ dx: 0, dy: 0 }];
+  for (let r = 1; offsets.length < n; r += 1) {
+    for (let dy = -r; dy <= r && offsets.length < n; dy += 1) {
+      for (let dx = -r; dx <= r && offsets.length < n; dx += 1) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+        offsets.push({ dx: dx * step, dy: dy * step });
+      }
+    }
+  }
+  const created: TokenEntity[] = offsets.slice(0, n).map((o, i) => ({
+    ...token,
+    id: i === 0 ? token.id : newId(),
+    x: token.x + o.dx,
+    y: token.y + o.dy,
+    count: 1,
+    locked: false,
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+  const rest = tokensOf(map).filter((t) => t.id !== tokenId);
+  return {
+    project: replaceToken(project, mapId, [...rest, ...created]),
+    createdIds: created.map((t) => t.id),
+  };
+}
+
+/**
+ * Собрать в стек: выбранные (!locked) токены с идентичной спекой образа
+ * и состоянием объединяются в один экземпляр с count=сумма. Одна запись.
+ */
+export function stackTokens(
+  project: Project,
+  mapId: MapId,
+  tokenIds: EntityId[],
+): { project: Project; tokenId: EntityId; stacked: number } {
+  const map = project.maps[mapId];
+  if (!map || tokenIds.length < 2) throw new Error("Выберите хотя бы два токена");
+  const picked = tokenIds
+    .map((id) => tokensOf(map).find((t) => t.id === id))
+    .filter((t): t is TokenEntity => !!t);
+  if (picked.some((t) => t.locked)) throw new Error("Заблокированные токены нельзя собирать в стек");
+  const specId = picked[0].spec.id;
+  const stateId = picked[0].stateId;
+  const same = picked.every((t) => t.spec.id === specId && t.stateId === stateId);
+  if (!same) throw new Error("В стек собираются только токены с идентичным образом и состоянием");
+  const ts = now();
+  const total = picked.reduce((s, t) => s + (t.count ?? 1), 0);
+  const cx = picked.reduce((s, t) => s + t.x, 0) / picked.length;
+  const cy = picked.reduce((s, t) => s + t.y, 0) / picked.length;
+  const stackedToken: TokenEntity = {
+    ...picked[0],
+    id: newId(),
+    x: cx,
+    y: cy,
+    count: total,
+    locked: false,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  const ids = new Set(tokenIds);
+  const rest = tokensOf(map).filter((t) => !ids.has(t.id));
+  return {
+    project: replaceToken(project, mapId, [...rest, stackedToken]),
+    tokenId: stackedToken.id,
+    stacked: picked.length,
+  };
+}
+
+/** Подпись маркера на холсте (итерация 13.2). */
+export interface MarkerLabelPatch {
+  labelShow?: boolean;
+  labelPos?: "above" | "below";
+  labelSize?: number;
+}
+
+export function updateMarkerLabel(
+  project: Project,
+  mapId: MapId,
+  entityId: EntityId,
+  patch: MarkerLabelPatch,
+): Project {
+  const map = project.maps[mapId];
+  const entity = map?.entities.find((e) => e.id === entityId);
+  if (!map || !entity) throw new Error("Маркер не найден");
+  const clean: MarkerLabelPatch = { ...patch };
+  if (clean.labelSize !== undefined) {
+    clean.labelSize = Math.max(8, Math.min(32, Number(clean.labelSize) || 12));
+  }
+  if (clean.labelPos !== undefined && clean.labelPos !== "below") {
+    clean.labelPos = "above";
+  }
+  const ts = now();
+  const updated: MapNode = {
+    ...map,
+    entities: map.entities.map((e) => (e.id === entityId ? { ...e, ...clean, updatedAt: ts } : e)),
+    updatedAt: ts,
+  };
+  return touch({ ...project, maps: { ...project.maps, [mapId]: updated } });
 }
 
 export function deleteToken(project: Project, mapId: MapId, tokenId: EntityId): Project {
@@ -2233,6 +2373,16 @@ function validateEntityShape(raw: unknown, where: string): LocationLinkEntity {
   }
   // Иконка (итерация 10): битая ссылка отбрасывается.
   entity.iconId = tryValidateIconId(raw.iconId);
+  // Подпись на холсте (итерация 13): толерантная нормализация.
+  if (raw.labelShow === false) {
+    entity.labelShow = false;
+  }
+  if (raw.labelPos === "below") {
+    entity.labelPos = "below";
+  }
+  if (typeof raw.labelSize === "number" && Number.isFinite(raw.labelSize)) {
+    entity.labelSize = Math.max(8, Math.min(32, raw.labelSize));
+  }
   return entity;
 }
 

@@ -33,6 +33,8 @@ export interface TokenSpec {
   weapon: number;
   /** Головной убор (0..3): 0 — нет. */
   headgear: number;
+  /** Импортированный растровый образ (итерация 13): вместо процедурного образа. */
+  image?: { dataUrl: string; width: number; height: number };
   /** Свободная категория пользователя (для фильтра базы). */
   category: string;
   /** Порядок вручную в базе. */
@@ -169,7 +171,7 @@ export function tryValidateTokenSpec(raw: unknown): TokenSpec | undefined {
     return Math.max(0, Math.min(mod - 1, n));
   };
   const str = (v: unknown) => (typeof v === "string" ? v : "");
-  return {
+  const out: TokenSpec = {
     id: s.id,
     name: s.name,
     seed: str(s.seed),
@@ -187,6 +189,16 @@ export function tryValidateTokenSpec(raw: unknown): TokenSpec | undefined {
     createdAt: str(s.createdAt),
     updatedAt: str(s.updatedAt),
   };
+  // Импортированный образ: только валидный data URL сохраняется.
+  if (typeof s.image === "object" && s.image !== null) {
+    const img = s.image as Record<string, unknown>;
+    const iw = typeof img.width === "number" && img.width > 0 ? Math.round(img.width) : 0;
+    const ih = typeof img.height === "number" && img.height > 0 ? Math.round(img.height) : 0;
+    if (typeof img.dataUrl === "string" && img.dataUrl.startsWith("data:image/") && iw > 0 && ih > 0) {
+      out.image = { dataUrl: img.dataUrl, width: iw, height: ih };
+    }
+  }
+  return out;
 }
 
 /**
@@ -406,6 +418,12 @@ export interface TokenEntity {
   rotation: number;
   /** Диаметр основания в клетках сетки (по умолчанию 1). */
   sizeCells: number;
+  /** Количество в стеке (итерация 13): >1 — бейдж с числом. По умолчанию 1. */
+  count?: number;
+  /** Подпись на холсте (итерация 13): текст = name. */
+  labelShow?: boolean;
+  labelPos?: "above" | "below";
+  labelSize?: number;
   /** Флаг «показывать игрокам»; по умолчанию true. */
   playerVisible?: boolean;
   locked: boolean;
@@ -433,6 +451,14 @@ export function tryValidateTokenEntity(raw: unknown, index: number): TokenEntity
     y: num(t.y, 0, -1e9, 1e9),
     rotation: num(t.rotation, 0, -3600, 3600),
     sizeCells: num(t.sizeCells, 1, 0.5, 20),
+    ...(typeof t.count === "number" && Number.isFinite(t.count)
+      ? { count: Math.max(1, Math.min(999, Math.round(t.count))) }
+      : null),
+    ...(t.labelShow === false ? { labelShow: false } : null),
+    ...(t.labelPos === "below" ? { labelPos: "below" as const } : null),
+    ...(typeof t.labelSize === "number" && Number.isFinite(t.labelSize)
+      ? { labelSize: Math.max(8, Math.min(32, t.labelSize)) }
+      : null),
     ...(t.playerVisible === false ? { playerVisible: false } : null),
     locked: t.locked === true,
     createdAt: typeof t.createdAt === "string" ? t.createdAt : "",
@@ -470,4 +496,75 @@ export function saveTokenLibrary(
   } catch {
     // Переполнение хранилища не должно ронять приложение.
   }
+}
+
+/* ---------- Импорт растровых образов (итерация 13.3) ---------- */
+
+export interface RasterLike {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray | number[];
+}
+
+/**
+ * Bounding box содержимого: отсекает прозрачные (alpha < 255-порог) и
+ * однородные поля — пиксели, совпадающие с угловым по цвету/альфе.
+ * Чистая функция: тестируется на синтетических растрах вне браузера.
+ */
+export function trimImageData(img: RasterLike, threshold = 14): { x: number; y: number; width: number; height: number } | null {
+  const { width, height, data } = img;
+  if (width < 1 || height < 1 || data.length < width * height * 4) return null;
+  const corner = [data[0], data[1], data[2], data[3]];
+  const differs = (i: number): boolean => {
+    const a = data[i + 3];
+    const da = Math.abs(a - corner[3]);
+    if (da > threshold) return true;
+    if (corner[3] < 40 && a < 40) return false; // оба прозрачные — одинаковы
+    const dr = Math.abs(data[i] - corner[0]);
+    const dg = Math.abs(data[i + 1] - corner[1]);
+    const db = Math.abs(data[i + 2] - corner[2]);
+    return Math.max(dr, dg, db) > threshold;
+  };
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (differs((y * width + x) * 4)) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < 0) return null; // полностью однородное изображение
+  return { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 };
+}
+
+/** Спека токена из импортированного образа (вместо процедурного). */
+export function specFromImage(
+  id: string,
+  name: string,
+  dataUrl: string,
+  width: number,
+  height: number,
+  nowIso: string,
+): TokenSpec {
+  return {
+    id,
+    name,
+    seed: "",
+    silhouette: 0,
+    palette: { body: "#8a93a8", trim: "#5c6474", accent: "#c8cfdd" },
+    gear: 0,
+    weapon: 0,
+    headgear: 0,
+    image: { dataUrl, width, height },
+    category: "",
+    order: 0,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
 }

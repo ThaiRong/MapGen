@@ -6,6 +6,8 @@ import {
   WEAPON_NAMES,
   renderTokenCommands,
   specFromSeed,
+  specFromImage,
+  trimImageData,
   tokenCommands,
   type TokenSpec,
 } from "../core/tokens";
@@ -36,6 +38,76 @@ export default function TokensDialog({ open, onClose }: { open: boolean; onClose
   const [sort, setSort] = useState<SortMode>("manual");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const importRef = useRef<HTMLInputElement>(null);
+
+  // Импорт PNG/JPG: data URL → растр → обрезка однородных полей → база.
+  const onImportFile = (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > 4 * 1024 * 1024) {
+      useAppStore.setState({ status: "Образ больше 4 МБ — уменьшите изображение" });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result);
+      const img = new Image();
+      img.onload = () => {
+        const w = img.naturalWidth;
+        const h = img.naturalHeight;
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0);
+        const raster = ctx.getImageData(0, 0, w, h);
+        const box = trimImageData({ width: w, height: h, data: raster.data });
+        if (!box || (box.width === w && box.height === h)) {
+          // Обрезка не нужна или изображение однородно — сохраняем как есть.
+          const spec = specFromImage(
+            crypto.randomUUID(),
+            file.name.replace(/\.[^.]+$/, "") || "Импортированный образ",
+            dataUrl,
+            w,
+            h,
+            new Date().toISOString(),
+          );
+          saveToken(spec);
+          setEditingId(spec.id);
+          return;
+        }
+        const cropped = document.createElement("canvas");
+        cropped.width = box.width;
+        cropped.height = box.height;
+        const cctx = cropped.getContext("2d");
+        if (!cctx) return;
+        cctx.drawImage(
+          canvas,
+          box.x,
+          box.y,
+          box.width,
+          box.height,
+          0,
+          0,
+          box.width,
+          box.height,
+        );
+        const spec = specFromImage(
+          crypto.randomUUID(),
+          file.name.replace(/\.[^.]+$/, "") || "Импортированный образ",
+          cropped.toDataURL("image/png"),
+          box.width,
+          box.height,
+          new Date().toISOString(),
+        );
+        saveToken(spec);
+        setEditingId(spec.id);
+      };
+      img.onerror = () => useAppStore.setState({ status: "Не удалось прочитать изображение" });
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  };
 
   // Диалог открывается — подтягиваем свежую базу.
   useEffect(() => {
@@ -93,9 +165,22 @@ export default function TokensDialog({ open, onClose }: { open: boolean; onClose
                 <button className="mini" onClick={createNew} title="Создать токен в композиторе">
                   + Создать
                 </button>
+                <button className="mini" onClick={() => importRef.current?.click()} title="Импорт PNG/JPG в базу токенов (лимит 4 МБ)">
+                  Импорт
+                </button>
                 <button className="mini" onClick={onClose}>✕ Закрыть</button>
               </div>
             </div>
+            <input
+              ref={importRef}
+              type="file"
+              accept="image/png,image/jpeg"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                onImportFile(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
             <div className="tokens-toolbar">
               <input
                 type="text"
