@@ -54,6 +54,10 @@ import {
   deleteTokenState,
   setLegendTypeIcon,
   setMarkerIcon,
+  setMapUnderlay,
+  updateMapUnderlay,
+  addPrimitives,
+  ensureSchemeContourType,
   setMapView,
   setMapFog,
   setMarkerPlayerVisible,
@@ -109,6 +113,12 @@ import {
   tokenRotationDeg,
   tryValidateTokenEntity,
 } from "../src/core/tokens";
+import {
+  pixelsToWorld,
+  simplifyPolyline,
+  vectorizeContours,
+  type RasterImage,
+} from "../src/core/vectorize";
 import {
   createEmptyProfile,
   nameFor,
@@ -1871,5 +1881,130 @@ assert(tryValidateTokenEntity({ id: "x", kind: "token", name: "n", spec: 42 }, 0
 // Токены в проекции: снапшот спеки не зависит от библиотеки
 const projTokens = projectForPlayer(ptokVis.maps[ptokVis.rootMapId], ptokVis.tokenStates);
 assert(projTokens.tokens.length === 0 || projTokens.tokens[0].spec.seed === "battle-seed", "проекция несёт снапшот спеки токена");
+
+// 57. Итерация 11: подложка и векторизация
+// 57.1 Синтетический растр: чёрный прямоугольник 20×12 на белом фоне 64×64
+function makeRaster(draw: (set: (x: number, y: number, dark: boolean) => void) => void, w = 64, h = 64): RasterImage {
+  const data = new Uint8ClampedArray(w * h * 4).fill(255);
+  draw((x, y, dark) => {
+    if (x < 0 || y < 0 || x >= w || y >= h) return;
+    const i = (y * w + x) * 4;
+    const v = dark ? 0 : 255;
+    data[i] = v;
+    data[i + 1] = v;
+    data[i + 2] = v;
+    data[i + 3] = 255;
+  });
+  return { width: w, height: h, data };
+}
+const rasterRect = makeRaster((set) => {
+  for (let y = 20; y < 32; y += 1) {
+    for (let x = 10; x < 30; x += 1) set(x, y, true);
+  }
+});
+const vzRect = vectorizeContours(rasterRect, { minLengthPx: 4 });
+assert(vzRect.stats.found > 0, "векторизация: контуры найдены");
+assert(vzRect.polylines.length >= 1, "векторизация: получены линии");
+assert(
+  vzRect.polylines.every((p) => p.length >= 4 && p.length % 2 === 0),
+  "векторизация: все линии — валидные полилинии",
+);
+// Границы прямоугольника попадают в ожидаемый диапазон пикселей
+const allX = vzRect.polylines.flatMap((p) => p.filter((_, i) => i % 2 === 0));
+const allY = vzRect.polylines.flatMap((p) => p.filter((_, i) => i % 2 === 1));
+assert(Math.min(...allX) >= 9.4 && Math.max(...allX) <= 30.6, "векторизация: X контуров вокруг прямоугольника");
+assert(Math.min(...allY) >= 19.4 && Math.max(...allY) <= 32.6, "векторизация: Y контуров вокруг прямоугольника");
+// Пустой растр — мусора нет
+const rasterEmpty = makeRaster(() => undefined);
+const vzEmpty = vectorizeContours(rasterEmpty, {});
+assert(vzEmpty.polylines.length === 0, "векторизация: пустой растр даёт 0 линий");
+// Песчинка (шум) отбрасывается минимальной длиной
+const rasterNoise = makeRaster((set) => set(5, 5, true));
+const vzNoise = vectorizeContours(rasterNoise, { minLengthPx: 8 });
+assert(vzNoise.polylines.length === 0 && vzNoise.stats.discarded > 0, "векторизация: короткий шум отброшен");
+// Детерминизм
+assert(
+  JSON.stringify(vectorizeContours(rasterRect, {}).polylines) === JSON.stringify(vzRect.polylines),
+  "векторизация детерминирована",
+);
+// Упрощение Дугласа — Пекера
+const straight = [0, 0, 1, 0.1, 2, -0.1, 3, 0, 4, 0];
+assert(simplifyPolyline(straight, 0.5).length === 4, "Дуглас — Пекер выбрасывает промежуточные точки прямой");
+// Перевод в мировые координаты
+const worldPts = pixelsToWorld([10, 20, 30, 32], { x: -400, y: -300, worldWidth: 800, naturalWidth: 64, naturalHeight: 64 });
+assert(worldPts[0].x === -275 && worldPts[0].y === -50, "пиксели → мир: масштаб и сдвиг подложки");
+// 57.2 Подложка на карте: установка, правки, удаление; примитивы не трогаются
+let pul = createProject("Подложка");
+pul = setMapUnderlay(pul, pul.rootMapId, {
+  dataUrl: "data:image/png;base64,AAAA",
+  name: "схема.png",
+  naturalWidth: 100,
+  naturalHeight: 80,
+  opacity: 0.5,
+  visible: true,
+  x: -400,
+  y: -300,
+  worldWidth: 800,
+  createdAt: tsNow,
+  updatedAt: tsNow,
+});
+assert(pul.maps[pul.rootMapId].underlay?.name === "схема.png", "подложка задана на карте");
+pul = updateMapUnderlay(pul, pul.rootMapId, { opacity: 0.8, visible: false, worldWidth: 1000 });
+assert(
+  pul.maps[pul.rootMapId].underlay?.opacity === 0.8 &&
+    pul.maps[pul.rootMapId].underlay?.visible === false &&
+    pul.maps[pul.rootMapId].underlay?.worldWidth === 1000,
+  "правки подложки применяются",
+);
+const contourLine = createLinePrimitive(pul.maps[pul.rootMapId], pul.legend.find((t) => t.shape === "line")!.id, [
+  { x: 0, y: 0 },
+  { x: 10, y: 10 },
+]);
+pul = addPrimitives(pul, pul.rootMapId, [contourLine]);
+pul = setMapUnderlay(pul, pul.rootMapId, undefined);
+assert(pul.maps[pul.rootMapId].underlay === undefined, "подложка удалена");
+assert(pul.maps[pul.rootMapId].primitives.length === 1, "удаление подложки не трогает примитивы");
+// 57.3 Векторизация как примитивы: тип «Контур схемы» + обычные линии, одна запись
+let pvec = createProject("Векторизация");
+const ensured = ensureSchemeContourType(pvec);
+pvec = ensured.project;
+const ensuredAgain = ensureSchemeContourType(pvec);
+assert(ensuredAgain.typeId === ensured.typeId && pvec.legend.filter((t) => t.name === "Контур схемы").length === 1, "тип «Контур схемы» создаётся один раз");
+const vecLines = vzRect.polylines.map((poly, i) => {
+  const line = createLinePrimitive(pvec.maps[pvec.rootMapId], ensured.typeId, pixelsToWorld(poly, { x: 0, y: 0, worldWidth: 64, naturalWidth: 64, naturalHeight: 64 }));
+  return { ...line, name: `Контур ${i + 1}` };
+});
+pvec = addPrimitives(pvec, pvec.rootMapId, vecLines);
+assert(pvec.maps[pvec.rootMapId].primitives.length === vzRect.polylines.length && pvec.maps[pvec.rootMapId].primitives.length > 0, "контуры стали обычными линиями");
+assert(pvec.maps[pvec.rootMapId].primitives.every((p) => p.origin === "manual" && p.typeId === ensured.typeId), "контуры — ручные примитивы типа «Контур схемы» (редактируемы, защищены)");
+// 57.4 Изоляция от игрока: подложка не попадает в проекцию
+pul = setMapUnderlay(pul, pul.rootMapId, {
+  dataUrl: "data:image/png;base64,AAAA",
+  name: "схема.png",
+  naturalWidth: 100,
+  naturalHeight: 80,
+  opacity: 0.5,
+  visible: true,
+  x: 0,
+  y: 0,
+  worldWidth: 800,
+  createdAt: tsNow,
+  updatedAt: tsNow,
+});
+const projUnderlay = projectForPlayer(pul.maps[pul.rootMapId], pul.tokenStates);
+assert(!("underlay" in projUnderlay), "проекция игрока не содержит подложки");
+assert(JSON.stringify(projUnderlay).indexOf("data:image") === -1, "data URL подложки не уходит в окно игрока");
+// 57.5 Миграция: проект без underlay открывается; битая подложка отбрасывается
+const legacy11 = JSON.parse(serializeProject(createProject("Старый 11"))) as Record<string, unknown>;
+delete (legacy11.maps as Record<string, Record<string, unknown>>)[legacy11.rootMapId as string].underlay;
+const migrated11 = deserializeProject(JSON.stringify(legacy11));
+assert(migrated11.maps[migrated11.rootMapId].underlay === undefined, "миграция: нет underlay = без подложки");
+const broken11 = JSON.parse(serializeProject(pul)) as Record<string, unknown>;
+(broken11.maps as Record<string, Record<string, unknown>>)[pul.rootMapId].underlay = { dataUrl: "не картинка" };
+const repaired11 = deserializeProject(JSON.stringify(broken11));
+assert(repaired11.maps[repaired11.rootMapId].underlay === undefined, "битая подложка отбрасывается без краха");
+// Подложка переживает сохранение
+const ulRoundtrip = deserializeProject(serializeProject(pul));
+assert(ulRoundtrip.maps[ulRoundtrip.rootMapId].underlay?.name === "схема.png", "подложка переживает сохранение");
 
 console.log(`\nВсе ${passed} проверок пройдены`);

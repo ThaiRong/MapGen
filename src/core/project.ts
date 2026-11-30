@@ -15,6 +15,7 @@ import {
   type MapScale,
   type MapView,
   type PointPrimitive,
+  type UnderlaySettings,
   type Primitive,
   type PrimitiveKind,
   type Project,
@@ -465,6 +466,117 @@ export function setMapGrid(
     ...project,
     maps: { ...project.maps, [mapId]: { ...map, grid, updatedAt: now() } },
   });
+}
+
+/* ---------- Подложка (итерация 11) ---------- */
+
+/** Толерантная валидация подложки: битые данные отбрасываются. */
+export function tryValidateUnderlay(raw: unknown): UnderlaySettings | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const u = raw as Record<string, unknown>;
+  if (typeof u.dataUrl !== "string" || !u.dataUrl.startsWith("data:image/")) return undefined;
+  const nw = typeof u.naturalWidth === "number" && Number.isFinite(u.naturalWidth) && u.naturalWidth > 0 ? u.naturalWidth : 0;
+  const nh = typeof u.naturalHeight === "number" && Number.isFinite(u.naturalHeight) && u.naturalHeight > 0 ? u.naturalHeight : 0;
+  if (nw === 0 || nh === 0) return undefined;
+  const num = (v: unknown, fb: number, min: number, max: number) => {
+    const n = typeof v === "number" && Number.isFinite(v) ? v : fb;
+    return Math.max(min, Math.min(max, n));
+  };
+  return {
+    dataUrl: u.dataUrl,
+    name: typeof u.name === "string" && u.name ? u.name : "подложка",
+    naturalWidth: nw,
+    naturalHeight: nh,
+    opacity: num(u.opacity, 0.5, 0.05, 1),
+    visible: u.visible !== false,
+    x: num(u.x, 0, -1e9, 1e9),
+    y: num(u.y, 0, -1e9, 1e9),
+    worldWidth: num(u.worldWidth, 800, 10, 100000),
+    createdAt: typeof u.createdAt === "string" ? u.createdAt : now(),
+    updatedAt: typeof u.updatedAt === "string" ? u.updatedAt : now(),
+  };
+}
+
+/** Установка или удаление (undefined) подложки карты. */
+export function setMapUnderlay(
+  project: Project,
+  mapId: MapId,
+  underlay: UnderlaySettings | undefined,
+): Project {
+  const map = project.maps[mapId];
+  if (!map) throw new Error("Карта не найдена");
+  return touch({
+    ...project,
+    maps: { ...project.maps, [mapId]: { ...map, underlay, updatedAt: now() } },
+  });
+}
+
+export type UnderlayPatch = Partial<
+  Pick<UnderlaySettings, "opacity" | "visible" | "x" | "y" | "worldWidth" | "name">
+>;
+
+export function updateMapUnderlay(
+  project: Project,
+  mapId: MapId,
+  patch: UnderlayPatch,
+): Project {
+  const map = project.maps[mapId];
+  if (!map?.underlay) throw new Error("Подложка не задана");
+  const clean: UnderlayPatch = { ...patch };
+  if (clean.opacity !== undefined) {
+    clean.opacity = Math.max(0.05, Math.min(1, Number(clean.opacity) || 0.5));
+  }
+  if (clean.worldWidth !== undefined) {
+    clean.worldWidth = Math.max(10, Math.min(100000, Number(clean.worldWidth) || 800));
+  }
+  const next: UnderlaySettings = { ...map.underlay, ...clean, updatedAt: now() };
+  return touch({
+    ...project,
+    maps: { ...project.maps, [mapId]: { ...map, underlay: next, updatedAt: now() } },
+  });
+}
+
+/** Пакетное добавление примитивов (векторизация подложки) — одна запись истории. */
+export function addPrimitives(
+  project: Project,
+  mapId: MapId,
+  primitives: Primitive[],
+): Project {
+  const map = project.maps[mapId];
+  if (!map) throw new Error("Карта не найдена");
+  if (primitives.length === 0) return project;
+  return touch({
+    ...project,
+    maps: {
+      ...project.maps,
+      [mapId]: { ...map, primitives: [...map.primitives, ...primitives], updatedAt: now() },
+    },
+  });
+}
+
+/** Тип легенды для контуров схемы: ищем по имени или создаём нейтральный. */
+export function ensureSchemeContourType(project: Project): { project: Project; typeId: string } {
+  const existing = project.legend.find((t) => t.shape === "line" && t.name === "Контур схемы");
+  if (existing) return { project, typeId: existing.id };
+  const ts = now();
+  const type: LegendType = {
+    id: newId(),
+    name: "Контур схемы",
+    category: "",
+    shape: "line",
+    color: "#9aa3b2",
+    opacity: 0.9,
+    strokeWidth: 1.5,
+    strokeStyle: "solid",
+    visible: true,
+    isBuiltin: false,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  return {
+    project: touch({ ...project, legend: [...project.legend, type] }),
+    typeId: type.id,
+  };
 }
 
 /* ---------- Конвертация региона в баттл-сцену (итерация 9.4) ---------- */
@@ -2301,6 +2413,7 @@ export function validateProject(raw: unknown): Project {
     map.primitives = validatePrimitives(map.primitives, legend, `Карта «${map.name}»`);
     map.fog = tryValidateFog(map.fog);
     map.grid = tryValidateGrid(map.grid);
+    map.underlay = tryValidateUnderlay(map.underlay);
     map.generation = tryValidateGeneration(map.generation);
     // Токены (итерация 10): отсутствие = пусто (миграция); битые записи отбрасываются.
     const rawMapRecord = raw.maps[mapId] as Record<string, unknown>;

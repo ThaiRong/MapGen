@@ -35,6 +35,8 @@ export type OperationType =
   | "token.updated"
   | "token.deleted"
   | "tokenState.changed"
+  | "underlay.changed"
+  | "underlay.vectorized"
   | "fog.changed"
   | "entity.playerVisible";
 
@@ -241,6 +243,8 @@ const OPERATION_TYPES = new Set<string>([
   "token.updated",
   "token.deleted",
   "tokenState.changed",
+  "underlay.changed",
+  "underlay.vectorized",
   "fog.changed",
   "entity.playerVisible",
 ]);

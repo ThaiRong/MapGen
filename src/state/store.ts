@@ -53,6 +53,10 @@ import {
   setMapFog,
   setMapGrid,
   setMapScale,
+  setMapUnderlay,
+  updateMapUnderlay,
+  addPrimitives,
+  ensureSchemeContourType,
   setMapView,
   setMarkerIcon,
   setMarkerKind,
@@ -101,6 +105,31 @@ import {
   type TokenSpec,
   type TokenStateDef,
 } from "../core/tokens";
+import { pixelsToWorld, vectorizeContours } from "../core/vectorize";
+import type { UnderlaySettings } from "../core/types";
+
+/** Растровые данные data URL — для векторизации и предзагрузки рендера. */
+export function decodeImageDataUrl(dataUrl: string): Promise<{ width: number; height: number; data: Uint8ClampedArray }> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth;
+      const h = img.naturalHeight;
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        reject(new Error("Нет доступа к canvas"));
+        return;
+      }
+      ctx.drawImage(img, 0, 0);
+      resolve({ width: w, height: h, data: ctx.getImageData(0, 0, w, h).data });
+    };
+    img.onerror = () => reject(new Error("Не удалось прочитать изображение"));
+    img.src = dataUrl;
+  });
+}
 import { deriveSeed } from "../core/generation/structure/rng";
 import {
   countHiddenTiles,
@@ -446,6 +475,14 @@ export interface AppState {
   confirmBattleConversion: () => void;
   cancelBattleConversion: () => void;
 
+  /* Подложка и векторизация (итерация 11) */
+  /** Версия кэша картинок подложки: инкремент при загрузке изображения. */
+  underlayVersion: number;
+  bumpUnderlayVersion: () => void;
+  setUnderlay: (mapId: MapId, underlay: UnderlaySettings | undefined) => void;
+  updateUnderlayProps: (mapId: MapId, patch: import("../core/project").UnderlayPatch) => void;
+  vectorizeUnderlay: (mapId: MapId) => Promise<void>;
+
   /* Окно игрока (итерация 8) */
   playerWindowOpen: boolean;
   togglePlayerWindow: () => Promise<void>;
@@ -745,6 +782,88 @@ export const useAppStore = create<AppState>()((set, get) => {
     },
 
     cancelBattleConversion: () => set({ battleRegionRect: null, battleRegionPreview: null }),
+
+    /* ---- Подложка и векторизация (итерация 11) ---- */
+
+    underlayVersion: 0,
+    bumpUnderlayVersion: () => set((s) => ({ underlayVersion: s.underlayVersion + 1 })),
+
+    setUnderlay: (mapId, underlay) => {
+      const { project } = get();
+      const map = project.maps[mapId];
+      if (!map) return;
+      apply(
+        setMapUnderlay(project, mapId, underlay),
+        {
+          operationType: "underlay.changed",
+          description: underlay
+            ? `Подложка «${underlay.name}» задана на карте «${map.name}»`
+            : `Подложка удалена с карты «${map.name}»`,
+          mapId,
+        },
+        underlay ? "Подложка задана. Видна только вам — игроку не передаётся" : "Подложка удалена, примитивы сохранены",
+      );
+    },
+
+    updateUnderlayProps: (mapId, patch) => {
+      const { project } = get();
+      const map = project.maps[mapId];
+      if (!map?.underlay) return;
+      apply(
+        updateMapUnderlay(project, mapId, patch),
+        {
+          operationType: "underlay.changed",
+          description: `Подложка карты «${map.name}» изменена`,
+          mapId,
+          coalesceKey: `underlay:${mapId}`,
+        },
+      );
+    },
+
+    vectorizeUnderlay: async (mapId) => {
+      const { project } = get();
+      const map = project.maps[mapId];
+      const underlay = map?.underlay;
+      if (!map || !underlay) return;
+      set({ status: "Векторизация подложки…" });
+      try {
+        const raster = await decodeImageDataUrl(underlay.dataUrl);
+        const result = vectorizeContours(raster, {});
+        if (result.polylines.length === 0) {
+          set({
+            status:
+              "Контуры не найдены. Попробуйте более контрастную схему: тёмные линии на светлом фоне.",
+          });
+          return;
+        }
+        let next = project;
+        let typeId: string;
+        try {
+          const ensured = ensureSchemeContourType(next);
+          next = ensured.project;
+          typeId = ensured.typeId;
+        } catch {
+          set({ status: "Не удалось подготовить тип легенды для контуров" });
+          return;
+        }
+        const mapAfter = next.maps[mapId];
+        const primitives: Primitive[] = result.polylines.map((poly, i) => {
+          const line = createLinePrimitive(mapAfter, typeId, pixelsToWorld(poly, underlay));
+          return { ...line, name: `Контур ${i + 1}` };
+        });
+        apply(
+          addPrimitives(next, mapId, primitives),
+          {
+            operationType: "underlay.vectorized",
+            description: `Векторизация подложки: ${primitives.length} линий (отброшено шума: ${result.stats.discarded})`,
+            mapId,
+          },
+          `Контуров создано: ${primitives.length}. Это обычные линии — их можно править`,
+        );
+      } catch (e) {
+        set({ status: e instanceof Error ? e.message : "Векторизация не удалась" });
+      }
+    },
 
     /* ---- Токены и иконки (итерация 10) ---- */
 

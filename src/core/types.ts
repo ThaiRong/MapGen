@@ -44,6 +44,33 @@ export interface MapScale {
   unitsPerCell?: number;
 }
 
+/* ---------- Подложка (итерация 11) ---------- */
+
+/**
+ * Картинка-подложка под картой: мастер видит её под примитивами и может
+ * обводить. В проекцию игрока НЕ входит никогда. Хранится в проекте
+ * как data URL.
+ */
+export interface UnderlaySettings {
+  /** PNG/JPEG как data URL. */
+  dataUrl: string;
+  /** Имя файла — для показа в интерфейсе. */
+  name: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  /** Непрозрачность 0..1. */
+  opacity: number;
+  /** Видимость на холсте мастера. */
+  visible: boolean;
+  /** Левый верхний угол в мировых координатах. */
+  x: number;
+  y: number;
+  /** Ширина изображения в мировых единицах (высота — по пропорции). */
+  worldWidth: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 /* ---------- Сетка и привязки (итерация 9) ---------- */
 
 export type GridType = "square" | "hex";
@@ -77,6 +104,8 @@ export interface MapNode {
   scale?: MapScale;
   /** Настраиваемая сетка (итерация 9). Отсутствие = сетка выключена (миграция). */
   grid?: GridSettings;
+  /** Картинка-подложка (итерация 11). Только мастер, игроку не передаётся. */
+  underlay?: UnderlaySettings;
   entities: Entity[];
   /** Нарисованные вручную примитивы (итерация 2). */
   primitives: Primitive[];

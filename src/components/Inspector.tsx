@@ -224,6 +224,7 @@ function MapInspector() {
       )}
 
       <GridSection mapId={map.id} grid={map.grid} />
+      <UnderlaySection mapId={map.id} />
       <div className="hint">
         Чтобы создать локацию, включите инструмент «Добавить локацию» и кликните по холсту.
       </div>
@@ -938,6 +939,182 @@ function TokenInspector({ tokenId }: { tokenId: string }) {
         }}
         onCancel={() => setConfirmDelete(false)}
       />
+    </>
+  );
+}
+
+/* ---------- Подложка (итерация 11) ---------- */
+
+/** Подложка: картинка под картой для обводки. Видна только мастеру. */
+function UnderlaySection({ mapId }: { mapId: string }) {
+  const underlay = useAppStore((s) => s.project.maps[mapId]?.underlay);
+  const primitiveCount = useAppStore((s) => s.project.maps[mapId]?.primitives.length ?? 0);
+  const setUnderlay = useAppStore((s) => s.setUnderlay);
+  const updateUnderlayProps = useAppStore((s) => s.updateUnderlayProps);
+  const vectorizeUnderlay = useAppStore((s) => s.vectorizeUnderlay);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const onFile = (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > 16 * 1024 * 1024) {
+      useAppStore.setState({ status: "Файл больше 16 МБ — используйте изображение меньше" });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result);
+      const img = new Image();
+      img.onload = () => {
+        setUnderlay(mapId, {
+          dataUrl,
+          name: file.name,
+          naturalWidth: img.naturalWidth,
+          naturalHeight: img.naturalHeight,
+          opacity: 0.5,
+          visible: true,
+          x: -400,
+          y: -300,
+          worldWidth: 800,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
+      };
+      img.onerror = () => useAppStore.setState({ status: "Не удалось прочитать изображение" });
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  return (
+    <>
+      <h2>Подложка</h2>
+      {!underlay ? (
+        <>
+          <div className="hint">
+            Подложка — картинка под картой для обводки. Видна только вам: в окно игрока
+            и в проекцию не передаётся.
+          </div>
+          <div className="buttons">
+            <button onClick={() => fileRef.current?.click()}>Загрузить подложку…</button>
+          </div>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*"
+            style={{ display: "none" }}
+            onChange={(e) => {
+              onFile(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
+        </>
+      ) : (
+        <>
+          <div className="field">
+            <label>Файл</label>
+            <div className="value">
+              {underlay.name} ({underlay.naturalWidth}×{underlay.naturalHeight})
+            </div>
+          </div>
+          <div className="field">
+            <label>
+              <input
+                type="checkbox"
+                checked={underlay.visible}
+                onChange={(e) => updateUnderlayProps(mapId, { visible: e.target.checked })}
+              />{" "}
+              Показывать подложку (удобно отключать при обводке)
+            </label>
+          </div>
+          <div className="field">
+            <label>Непрозрачность: {Math.round(underlay.opacity * 100)}%</label>
+            <input
+              type="range"
+              min={0.05}
+              max={1}
+              step={0.05}
+              value={underlay.opacity}
+              onChange={(e) => updateUnderlayProps(mapId, { opacity: Number(e.target.value) })}
+            />
+          </div>
+          <div className="field">
+            <label>Ширина на карте (усл. ед.)</label>
+            <input
+              key={`${mapId}:uw:${underlay.worldWidth}`}
+              type="number"
+              min={10}
+              defaultValue={underlay.worldWidth}
+              onBlur={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v) && v > 0) updateUnderlayProps(mapId, { worldWidth: v });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              }}
+            />
+          </div>
+          <div className="field">
+            <label>Координаты левого верхнего угла</label>
+            <div className="row">
+              <input
+                key={`${mapId}:ux:${underlay.x}`}
+                type="number"
+                defaultValue={Math.round(underlay.x)}
+                title="X"
+                onBlur={(e) => {
+                  const v = Number(e.target.value);
+                  if (Number.isFinite(v)) updateUnderlayProps(mapId, { x: v });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                }}
+              />
+              <input
+                key={`${mapId}:uy:${underlay.y}`}
+                type="number"
+                defaultValue={Math.round(underlay.y)}
+                title="Y"
+                onBlur={(e) => {
+                  const v = Number(e.target.value);
+                  if (Number.isFinite(v)) updateUnderlayProps(mapId, { y: v });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                }}
+              />
+            </div>
+          </div>
+          <div className="buttons">
+            <button
+              disabled={busy}
+              title="Тёмные контуры подложки станут обычными редактируемыми линиями"
+              onClick={() => {
+                setBusy(true);
+                void vectorizeUnderlay(mapId).finally(() => setBusy(false));
+              }}
+            >
+              {busy ? "Векторизация…" : "Векторизовать контуры"}
+            </button>
+            <button className="danger" onClick={() => setConfirmDelete(true)}>
+              Удалить подложку
+            </button>
+          </div>
+          <ConfirmDialog
+            open={confirmDelete}
+            title="Удалить подложку?"
+            message={`Картинка «${underlay.name}» будет удалена с карты. Примитивы на карте (${primitiveCount}, включая векторизованные контуры и ручную работу) сохранятся.`}
+            confirmLabel="Удалить подложку"
+            danger
+            onConfirm={() => {
+              setConfirmDelete(false);
+              setUnderlay(mapId, undefined);
+            }}
+            onCancel={() => setConfirmDelete(false)}
+          />
+        </>
+      )}
     </>
   );
 }

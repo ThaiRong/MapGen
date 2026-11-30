@@ -210,6 +210,19 @@ function isLineOrArea(p: Primitive): p is Extract<Primitive, { kind: "line" | "a
   return p.kind === "line" || p.kind === "area";
 }
 
+/** Кэш картинок подложки: dataUrl → Image. Загрузка асинхронна. */
+const underlayImageCache = new Map<string, HTMLImageElement>();
+
+function getUnderlayImage(dataUrl: string, onLoad: () => void): HTMLImageElement | null {
+  const cached = underlayImageCache.get(dataUrl);
+  if (cached) return cached.complete && cached.naturalWidth > 0 ? cached : null;
+  const img = new Image();
+  img.onload = onLoad;
+  underlayImageCache.set(dataUrl, img);
+  img.src = dataUrl;
+  return null;
+}
+
 export default function CanvasView() {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -233,6 +246,7 @@ export default function CanvasView() {
   const rulerPoints = useAppStore((s) => s.rulerPoints);
   const battleRegionRect = useAppStore((s) => s.battleRegionRect);
   const selectedTokenId = useAppStore((s) => s.selectedTokenId);
+  const underlayVersion = useAppStore((s) => s.underlayVersion);
   const tool = useAppStore((s) => s.tool);
   const project = useAppStore((s) => s.project);
 
@@ -458,6 +472,24 @@ export default function CanvasView() {
         }
       }
       ctx.restore();
+    }
+
+    // Подложка (итерация 11): картинка под примитивами, только у мастера.
+    // В проекцию игрока не входит никогда (см. core/projection.ts).
+    const underlay = map?.underlay;
+    if (map && underlay && underlay.visible) {
+      const img = getUnderlayImage(underlay.dataUrl, () => {
+        useAppStore.getState().bumpUnderlayVersion();
+      });
+      if (img) {
+        const a = toS({ x: underlay.x, y: underlay.y });
+        const wWorld = underlay.worldWidth;
+        const hWorld = (underlay.worldWidth * underlay.naturalHeight) / Math.max(1, underlay.naturalWidth);
+        ctx.save();
+        ctx.globalAlpha = underlay.opacity;
+        ctx.drawImage(img, a.x, a.y, wWorld * view.zoom, hWorld * view.zoom);
+        ctx.restore();
+      }
     }
 
     const drag = dragRef.current;
@@ -996,7 +1028,7 @@ export default function CanvasView() {
 
   useEffect(() => {
     draw();
-  }, [project, selectedEntityId, selectedPrimitiveIds, selectedTokenId, drawingDraft, generationPreview, generationBoundsRect, fogDraft, fogOverlayVisible, fogRadius, rulerPoints, battleRegionRect, tool, draw]);
+  }, [project, selectedEntityId, selectedPrimitiveIds, selectedTokenId, underlayVersion, drawingDraft, generationPreview, generationBoundsRect, fogDraft, fogOverlayVisible, fogRadius, rulerPoints, battleRegionRect, tool, draw]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
