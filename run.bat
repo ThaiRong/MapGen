@@ -1,9 +1,7 @@
 @echo off
-chcp 65001 >nul
-rem Запуск MapGen в режиме разработки (vite + Tauri).
-rem Переиспользует scripts/tauri-dev.bat: поднимает VS-окружение,
-rem задаёт CARGO_TARGET_DIR в %%TEMP%% (обход блокировки антивируса)
-rem и запускает "npm run tauri dev". Закройте окно приложения — сессия завершится.
+rem === MapGen launcher (dev mode): vite + Tauri window ===
+rem Free port 5173 from orphaned vite processes, then start dev session.
+for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":5173" ^| findstr "LISTENING"') do taskkill /F /PID %%a >nul 2>&1
 cd /d "%~dp0"
 call "%~dp0scripts\tauri-dev.bat"
 pause
