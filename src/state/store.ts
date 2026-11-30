@@ -2800,8 +2800,13 @@ useAppStore.subscribe((state, prev) => {
  * слушателя, он шлёт player:ready — мастер отвечает актуальным снимком.
  * Слушатель живёт только в окне мастера.
  */
-if (new URLSearchParams(window.location.search).get("player") !== "1") {
+if (new URLSearchParams(window.location.search).get("player") !== "1" && window.location.hash !== "#player") {
   void listen(PLAYER_READY_EVENT, () => emitPlayerFeed(true));
+  // Крестик окна игрока скрывает его на стороне Rust — синхронизируем
+  // состояние кнопки, чтобы рассылка не шла в скрытое окно.
+  void listen("player:hidden", () => {
+    useAppStore.setState({ playerWindowOpen: false, status: "Окно игрока скрыто" });
+  });
 }
 
 export function useSelectedMarker(): LocationLinkEntity | null {

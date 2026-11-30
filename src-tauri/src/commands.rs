@@ -4,17 +4,29 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 const AUTOSAVE_NAME: &str = "autosave.mapkg";
-const PLAYER_WINDOW_LABEL: &str = "player";
+pub const PLAYER_WINDOW_LABEL: &str = "player";
 
-/// Окно игрока (итерация 8): отдельное окно с тем же фронтендом
-/// в режиме ?player=1. Переключатель: открыть/закрыть.
+/// Окно игрока (итерация 8): окно объявлено в tauri.conf.json и живёт
+/// всю сессию (скрыто по умолчанию) — окна, созданные на лету через
+/// WebviewWindowBuilder, в dev-режиме на Windows не загружают вебвью
+/// (белый экран). Переключатель: показать/скрыть.
 #[tauri::command]
 pub fn toggle_player_window(app: AppHandle) -> Result<bool, String> {
     if let Some(window) = app.get_webview_window(PLAYER_WINDOW_LABEL) {
-        window.close().map_err(|e| format!("Не удалось закрыть окно игрока: {e}"))?;
-        return Ok(false);
+        if window.is_visible().unwrap_or(false) {
+            window
+                .hide()
+                .map_err(|e| format!("Не удалось скрыть окно игрока: {e}"))?;
+            return Ok(false);
+        }
+        window
+            .show()
+            .map_err(|e| format!("Не удалось показать окно игрока: {e}"))?;
+        let _ = window.set_focus();
+        return Ok(true);
     }
-    let url = WebviewUrl::App("index.html?player=1".into());
+    // Запасной путь для старых конфигураций: создать окно на лету.
+    let url = WebviewUrl::App("index.html#player".into());
     WebviewWindowBuilder::new(&app, PLAYER_WINDOW_LABEL, url)
         .title("MapGen — окно игрока")
         .inner_size(1024.0, 700.0)
@@ -23,6 +35,9 @@ pub fn toggle_player_window(app: AppHandle) -> Result<bool, String> {
         .map_err(|e| format!("Не удалось открыть окно игрока: {e}"))?;
     Ok(true)
 }
+
+/// Событие «окно игрока закрыто крестиком» — оно скрыто, а не уничтожено.
+pub const PLAYER_HIDDEN_EVENT: &str = "player:hidden";
 
 /// Открыто ли окно игрока (для индикации в интерфейсе мастера).
 #[tauri::command]

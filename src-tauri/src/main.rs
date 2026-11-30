@@ -1,6 +1,6 @@
 mod commands;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 fn main() {
     tauri::Builder::default()
@@ -21,6 +21,19 @@ fn main() {
         .setup(|app| {
             if let Ok(dir) = app.path().app_data_dir() {
                 std::fs::create_dir_all(&dir)?;
+            }
+            // Крестик окна игрока не уничтожает его (пересоздание окна
+            // на лету в dev не загружает вебвью) — только скрывает.
+            if let Some(player) = app.get_webview_window(commands::PLAYER_WINDOW_LABEL) {
+                let hidden_emitter = app.handle().clone();
+                let player_hide = player.clone();
+                player.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = player_hide.hide();
+                        let _ = hidden_emitter.emit(commands::PLAYER_HIDDEN_EVENT, ());
+                    }
+                });
             }
             Ok(())
         })

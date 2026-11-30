@@ -17,6 +17,16 @@
         "height": 800,
         "minWidth": 960,
         "minHeight": 600
+      },
+      {
+        "label": "player",
+        "title": "MapGen — окно игрока",
+        "url": "index.html#player",
+        "visible": false,
+        "width": 1024,
+        "height": 700,
+        "minWidth": 640,
+        "minHeight": 420
       }
     ],
     "security": {

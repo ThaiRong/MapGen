@@ -1357,3 +1357,13 @@ button.mini.active {
   font-size: 12px;
   color: rgba(215, 217, 224, 0.65);
 }
+
+.player-diag {
+  padding: 4px 10px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #c46bd8;
+  background: rgba(196, 107, 216, 0.08);
+  border-bottom: 1px solid rgba(196, 107, 216, 0.25);
+  font-family: Consolas, monospace;
+}
