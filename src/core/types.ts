@@ -38,6 +38,28 @@ export interface MapScale {
   enabled: boolean;
   unitsPerWorldUnit?: number;
   unitLabel?: string;
+  /** Единиц масштаба на одну клетку сетки (итерация 9; для рулетки). */
+  unitsPerCell?: number;
+}
+
+/* ---------- Сетка и привязки (итерация 9) ---------- */
+
+export type GridType = "square" | "hex";
+
+/** Настраиваемая сетка карты. Хранится на карте, рисуется под примитивами. */
+export interface GridSettings {
+  enabled: boolean;
+  /** square — квадратная; hex — гексагональная (pointy-top). */
+  type: GridType;
+  /** Размер ячейки в мировых единицах (сторона квадрата / шаг между центрами гексов по горизонтали). */
+  size: number;
+  color: string;
+  /** Прозрачность линий 0..1. */
+  opacity: number;
+  /** Подписи координат ячеек. */
+  showCoords: boolean;
+  /** Снап сущностей и маркеров к сетке при перемещении. */
+  snap: boolean;
 }
 
 export interface MapView {
@@ -51,6 +73,8 @@ export interface MapNode {
   name: string;
   parentId: MapId | null;
   scale?: MapScale;
+  /** Настраиваемая сетка (итерация 9). Отсутствие = сетка выключена (миграция). */
+  grid?: GridSettings;
   entities: Entity[];
   /** Нарисованные вручную примитивы (итерация 2). */
   primitives: Primitive[];

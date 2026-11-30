@@ -12,6 +12,8 @@ import {
   applyProfileToProject as applyProfileToProjectCore,
   applyStructureToMap,
   clearMarkerArchive,
+  convertRegionToBattleMap,
+  countRegionContents,
   createAreaPrimitive,
   createLabelPrimitive,
   createLinePrimitive,
@@ -42,6 +44,7 @@ import {
   restorePrimitiveToMap,
   rotatePrimitive,
   setMapFog,
+  setMapGrid,
   setMapScale,
   setMapView,
   setMarkerKind,
@@ -67,6 +70,7 @@ import type {
   FogCategory,
   FogState,
   GenerationSpec,
+  GridSettings,
   LegendShape,
   LocationKind,
   LocationLinkEntity,
@@ -75,10 +79,12 @@ import type {
   MapView,
   Primitive,
   Project,
+  Rect,
   SettingProfile,
   StructureSpec,
   Vec2,
 } from "../core/types";
+import { snapDeltaToGrid, snapPointToGrid } from "../core/grid";
 import { deriveSeed } from "../core/generation/structure/rng";
 import {
   countHiddenTiles,
@@ -125,6 +131,8 @@ export type Tool =
   | "pen"
   | "label"
   | "fog"
+  | "ruler"
+  | "battle"
   | "delete";
 
 export interface DrawingDraft {
@@ -370,6 +378,22 @@ export interface AppState {
   fogInvert: () => void;
   fogHiddenCountForConfirm: (reveal: boolean) => number;
 
+  /* Сетка, рулетка, баттл-сцены (итерация 9) */
+  /** Сетка активной карты. */
+  setGrid: (mapId: MapId, grid: GridSettings | undefined) => void;
+  /** Точки рулетки: сессионное состояние, в проект и окно игрока не пишется. */
+  rulerPoints: Vec2[];
+  rulerAddPoint: (x: number, y: number) => void;
+  rulerRemoveLastPoint: () => void;
+  rulerClear: () => void;
+  /** Регион, выбранный инструментом «Баттл», — ждёт подтверждения конвертации. */
+  battleRegionRect: Rect | null;
+  setBattleRegionRect: (rect: Rect | null) => void;
+  /** Числа для подтверждения конвертации (без изменения проекта). */
+  battleRegionPreview: { primitives: number; markers: number } | null;
+  confirmBattleConversion: () => void;
+  cancelBattleConversion: () => void;
+
   /* Окно игрока (итерация 8) */
   playerWindowOpen: boolean;
   togglePlayerWindow: () => Promise<void>;
@@ -553,6 +577,9 @@ export const useAppStore = create<AppState>()((set, get) => {
     fogDraft: null,
     playerWindowOpen: false,
     tool: "select",
+    rulerPoints: [],
+    battleRegionRect: null,
+    battleRegionPreview: null,
     drawingDraft: null,
     labelDraft: null,
     selectedTypeId: null,
@@ -573,8 +600,98 @@ export const useAppStore = create<AppState>()((set, get) => {
 
     setTool: (tool) => {
       set({ tool, labelDraft: null });
-      set({ status: tool === "add-location" ? "Кликните по холсту, чтобы поставить локацию" : "Режим выбора" });
+      // Рулетка и незавершённая конвертация — сессионные режимы:
+      // при смене инструмента сбрасываются.
+      if (tool !== "ruler") set({ rulerPoints: [] });
+      if (tool !== "battle") set({ battleRegionRect: null, battleRegionPreview: null });
+      set({
+        status:
+          tool === "add-location"
+            ? "Кликните по холсту, чтобы поставить локацию"
+            : tool === "ruler"
+              ? "Рулетка: клики ставят точки измерения, Esc — очистить"
+              : tool === "battle"
+                ? "Выделите рамкой область, чтобы развернуть её в баттл-сцену"
+                : "Режим выбора",
+      });
     },
+
+    setGrid: (mapId, grid) => {
+      const { project } = get();
+      const map = project.maps[mapId];
+      if (!map) return;
+      apply(
+        setMapGrid(project, mapId, grid),
+        {
+          operationType: "map.grid",
+          description: grid?.enabled
+            ? `Сетка карты «${map.name}» включена (${grid.type === "hex" ? "гексагональная" : "квадратная"}, шаг ${grid.size})`
+            : `Сетка карты «${map.name}» выключена`,
+          mapId,
+        },
+        grid?.enabled ? "Сетка включена" : "Сетка выключена",
+      );
+    },
+
+    rulerAddPoint: (x, y) => {
+      const { rulerPoints, project, activeMapId } = get();
+      const grid = project.maps[activeMapId]?.grid;
+      const p = grid?.enabled && grid.snap ? snapPointToGrid(grid, { x, y }) : { x, y };
+      set({ rulerPoints: [...rulerPoints, p] });
+    },
+
+    rulerRemoveLastPoint: () => {
+      const { rulerPoints } = get();
+      if (rulerPoints.length > 0) set({ rulerPoints: rulerPoints.slice(0, -1) });
+    },
+
+    rulerClear: () => set({ rulerPoints: [] }),
+
+    setBattleRegionRect: (rect) => {
+      const { project, activeMapId } = get();
+      const map = project.maps[activeMapId];
+      if (!map || !rect) {
+        set({ battleRegionRect: rect, battleRegionPreview: null });
+        return;
+      }
+      const contents = countRegionContents(map, rect);
+      set({
+        battleRegionRect: rect,
+        battleRegionPreview: { primitives: contents.primitives.length, markers: contents.markers.length },
+      });
+    },
+
+    confirmBattleConversion: () => {
+      const { project, activeMapId, battleRegionRect } = get();
+      const map = project.maps[activeMapId];
+      if (!map || !battleRegionRect) return;
+      try {
+        const result = convertRegionToBattleMap(project, activeMapId, battleRegionRect);
+        withBranchGuard(() => {
+          applyNow(
+            result.project,
+            {
+              operationType: "map.convertedToBattle",
+              description: `Регион развёрнут в баттл-сцену «${result.project.maps[result.mapId]?.name ?? ""}» (примитивов: ${result.copiedPrimitives}, маркеров: ${result.copiedMarkers})`,
+              mapId: activeMapId,
+              entityId: result.entityId,
+            },
+            `Баттл-сцена создана: ${result.copiedPrimitives} примитивов, ${result.copiedMarkers} маркеров`,
+          );
+          set({
+            battleRegionRect: null,
+            battleRegionPreview: null,
+            tool: "select",
+            selectedEntityId: result.entityId,
+            selectedPrimitiveIds: [],
+          });
+        });
+      } catch (e) {
+        set({ status: e instanceof Error ? e.message : "Не удалось создать баттл-сцену" });
+      }
+    },
+
+    cancelBattleConversion: () => set({ battleRegionRect: null, battleRegionPreview: null }),
 
     selectEntity: (id) => set({ selectedEntityId: id, selectedPrimitiveIds: [] }),
 
@@ -1173,6 +1290,10 @@ export const useAppStore = create<AppState>()((set, get) => {
         // Предпросмотр принадлежит конкретной карте — не тащим его на другую.
         generationPreview: null,
         generationBoundsRect: null,
+        // Измерения и незавершённая конвертация принадлежат карте — сбрасываем.
+        rulerPoints: [],
+        battleRegionRect: null,
+        battleRegionPreview: null,
         status: `Открыта карта «${project.maps[id].name}»`,
       });
     },
@@ -1369,12 +1490,16 @@ export const useAppStore = create<AppState>()((set, get) => {
 
     movePrimitiveVertexBy: (primitiveId, vertexIndex, x, y) => {
       const { project, activeMapId } = get();
+      const map = project.maps[activeMapId];
       const primitive = findPrimitive(project, activeMapId, primitiveId);
       if (!primitive || primitive.locked) return;
+      // Снап к сетке: вершина прилипает к ближайшему узлу/центру ячейки.
+      const grid = map?.grid;
+      const target = grid?.enabled && grid.snap ? snapPointToGrid(grid, { x, y }) : { x, y };
       const noun = PRIMITIVE_KIND_NOUN[primitive.kind];
       try {
         apply(
-          movePrimitiveVertex(project, activeMapId, primitiveId, vertexIndex, x, y),
+          movePrimitiveVertex(project, activeMapId, primitiveId, vertexIndex, target.x, target.y),
           {
             operationType: "primitive.updated",
             description: `${noun[0].toUpperCase() + noun.slice(1)} «${displayNameOf(primitive)}»: вершина ${vertexIndex + 1} перемещена`,
@@ -1410,15 +1535,19 @@ export const useAppStore = create<AppState>()((set, get) => {
     movePrimitiveBy: (primitiveId, dx, dy) => {
       if (dx === 0 && dy === 0) return;
       const { project, activeMapId, selectedPrimitiveIds } = get();
+      const map = project.maps[activeMapId];
       const primitive = findPrimitive(project, activeMapId, primitiveId);
-      if (!primitive) return;
+      if (!primitive || !map) return;
       // Если примитив входит в мультивыделение — двигаем всю группу.
       if (selectedPrimitiveIds.includes(primitiveId) && selectedPrimitiveIds.length > 1) {
         get().moveSelectedPrimitives(dx, dy);
         return;
       }
+      const grid = map.grid;
+      const delta = grid?.enabled && grid.snap ? snapDeltaToGrid(grid, dx, dy) : { x: dx, y: dy };
+      if (delta.x === 0 && delta.y === 0) return;
       apply(
-        movePrimitive(project, activeMapId, primitiveId, dx, dy),
+        movePrimitive(project, activeMapId, primitiveId, delta.x, delta.y),
         {
           operationType: "primitive.moved",
           description: `${PRIMITIVE_KIND_NOUN[primitive.kind]} «${displayNameOf(primitive)}» перемещена`,
@@ -1439,8 +1568,11 @@ export const useAppStore = create<AppState>()((set, get) => {
       });
       if (movable.length === 0) return;
       const first = map.primitives.find((x) => x.id === movable[0]);
+      const grid = map.grid;
+      const delta = grid?.enabled && grid.snap ? snapDeltaToGrid(grid, dx, dy) : { x: dx, y: dy };
+      if (delta.x === 0 && delta.y === 0) return;
       apply(
-        movePrimitives(project, activeMapId, movable, dx, dy),
+        movePrimitives(project, activeMapId, movable, delta.x, delta.y),
         {
           operationType: "primitive.moved",
           description:
@@ -1700,9 +1832,12 @@ export const useAppStore = create<AppState>()((set, get) => {
       const { project, activeMapId } = get();
       const map = project.maps[activeMapId];
       const entity = map?.entities.find((e) => e.id === entityId);
-      if (!entity) return;
+      if (!entity || !map) return;
+      // Снап к сетке: маркер прилипает к ближайшему узлу/центру ячейки.
+      const grid = map.grid;
+      const target = grid?.enabled && grid.snap ? snapPointToGrid(grid, { x, y }) : { x, y };
       apply(
-        moveMarker(project, activeMapId, entityId, x, y),
+        moveMarker(project, activeMapId, entityId, target.x, target.y),
         {
           operationType: "marker.moved",
           description: `Маркер «${entity.label}» перемещён`,

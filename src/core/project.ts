@@ -9,6 +9,7 @@ import {
   type LinePrimitive,
   type LocationLinkEntity,
   type MapGeneration,
+  type GridSettings,
   type MapId,
   type MapNode,
   type MapScale,
@@ -17,11 +18,13 @@ import {
   type Primitive,
   type PrimitiveKind,
   type Project,
+  type Rect,
   type Vec2,
 } from "./types";
 import { generate } from "./generation/generate";
 import { generateStructure } from "./generation/structure/generateStructure";
 import { emptyFog } from "./fog";
+import { defaultGridSettings, tryValidateGrid } from "./grid";
 import { nameFor, validateSettingProfile } from "./profiles";
 
 export class ValidationError extends Error {
@@ -428,7 +431,163 @@ export function setMapScale(
   });
 }
 
-// Смена вида не попадает в историю отмен — это навигация, а не правка.
+function bboxOfPoints(points: Vec2[]): { minX: number; minY: number; maxX: number; maxY: number } {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of points) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+/** Сетка карты (итерация 9): undefined выключает и удаляет настройки. */
+export function setMapGrid(
+  project: Project,
+  mapId: MapId,
+  grid: GridSettings | undefined,
+): Project {
+  const map = project.maps[mapId];
+  if (!map) throw new Error("Карта не найдена");
+  return touch({
+    ...project,
+    maps: { ...project.maps, [mapId]: { ...map, grid, updatedAt: now() } },
+  });
+}
+
+/* ---------- Конвертация региона в баттл-сцену (итерация 9.4) ---------- */
+
+export interface RegionContents {
+  /** Примитивы, чей ограничивающий прямоугольник полностью внутри региона. */
+  primitives: Primitive[];
+  /** Маркеры-локации внутри региона. */
+  markers: LocationLinkEntity[];
+}
+
+/**
+ * Что попадёт в баттл-сцену. Чистый подсчёт — для подтверждения
+ * с точными числами до применения операции.
+ */
+export function countRegionContents(map: MapNode, rect: Rect): RegionContents {
+  const inside = (p: Vec2) =>
+    p.x >= rect.x && p.x <= rect.x + rect.width && p.y >= rect.y && p.y <= rect.y + rect.height;
+  const primitives = map.primitives.filter((p) => {
+    if (p.kind === "point" || p.kind === "label") return inside({ x: p.x, y: p.y });
+    const box = bboxOfPoints(p.points);
+    return (
+      box.minX >= rect.x &&
+      box.maxX <= rect.x + rect.width &&
+      box.minY >= rect.y &&
+      box.maxY <= rect.y + rect.height
+    );
+  });
+  const markers = map.entities.filter((e) => inside({ x: e.x, y: e.y }));
+  return { primitives, markers };
+}
+
+export interface BattleConversionResult {
+  project: Project;
+  /** Созданная баттл-карта. */
+  mapId: MapId;
+  /** Маркер на исходной карте, ведущий в баттл-сцену. */
+  entityId: EntityId;
+  copiedPrimitives: number;
+  copiedMarkers: number;
+}
+
+/**
+ * Разворачивает прямоугольник региона в отдельную дочернюю карту-сцену.
+ * Исходная карта не изменяется (кроме добавления маркера-ссылки):
+ * примитивы и маркеры КОПИРУЮТСЯ со сдвигом координат. Копии сохраняют
+ * origin/locked, так что ручная работа остаётся ручной. Сетка на новой
+ * карте включается автоматически.
+ */
+export function convertRegionToBattleMap(
+  project: Project,
+  sourceMapId: MapId,
+  rect: Rect,
+): BattleConversionResult {
+  const source = project.maps[sourceMapId];
+  if (!source) throw new Error("Карта не найдена");
+  if (rect.width < 1 || rect.height < 1) {
+    throw new Error("Область слишком мала для баттл-сцены");
+  }
+  const ts = now();
+  const contents = countRegionContents(source, rect);
+
+  const grid = defaultGridSettings();
+  const child: MapNode = {
+    id: newId(),
+    name: `${source.name} — сцена`,
+    parentId: sourceMapId,
+    // Масштаб наследуется: «единицы на клетку» рулетки сохраняются.
+    scale: source.scale ? { ...source.scale } : undefined,
+    grid,
+    entities: [],
+    primitives: [],
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  const shift = (p: Vec2): Vec2 => ({ x: p.x - rect.x, y: p.y - rect.y });
+  const copiedPrimitives: Primitive[] = contents.primitives.map((p) => {
+    const base = {
+      ...p,
+      id: newId(),
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    if (p.kind === "point" || p.kind === "label") {
+      const c = shift({ x: p.x, y: p.y });
+      return { ...base, x: c.x, y: c.y };
+    }
+    return { ...base, points: p.points.map(shift) };
+  });
+  child.primitives = copiedPrimitives;
+
+  const copiedMarkers: LocationLinkEntity[] = contents.markers.map((e) => {
+    const c = shift({ x: e.x, y: e.y });
+    return { ...e, id: newId(), x: c.x, y: c.y, createdAt: ts, updatedAt: ts };
+  });
+  child.entities = copiedMarkers;
+
+  // Маркер-ссылка на исходной карте — в центре региона.
+  const link: LocationLinkEntity = {
+    id: newId(),
+    kind: "location-link",
+    x: rect.x + rect.width / 2,
+    y: rect.y + rect.height / 2,
+    label: child.name,
+    targetMapId: child.id,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  const updatedSource: MapNode = {
+    ...source,
+    entities: [...source.entities, link],
+    updatedAt: ts,
+  };
+
+  return {
+    project: touch({
+      ...project,
+      maps: {
+        ...project.maps,
+        [sourceMapId]: updatedSource,
+        [child.id]: child,
+      },
+    }),
+    mapId: child.id,
+    entityId: link.id,
+    copiedPrimitives: copiedPrimitives.length,
+    copiedMarkers: copiedMarkers.length,
+  };
+}
+
 export function setMapView(project: Project, mapId: MapId, view: MapView): Project {
   const map = project.maps[mapId];
   if (!map) throw new Error("Карта не найдена");
@@ -1920,6 +2079,7 @@ export function validateProject(raw: unknown): Project {
     map.entities = map.entities.map((e, i) => validateEntity(e, maps, `Карта «${map.name}», сущность №${i + 1}`));
     map.primitives = validatePrimitives(map.primitives, legend, `Карта «${map.name}»`);
     map.fog = tryValidateFog(map.fog);
+    map.grid = tryValidateGrid(map.grid);
     map.generation = tryValidateGeneration(map.generation);
   }
 

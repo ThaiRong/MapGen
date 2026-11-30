@@ -41,6 +41,9 @@ import {
   movePrimitiveVertex,
   insertPrimitiveVertex,
   setMapScale,
+  setMapGrid,
+  countRegionContents,
+  convertRegionToBattleMap,
   setMapView,
   setMapFog,
   setMarkerPlayerVisible,
@@ -69,6 +72,15 @@ import {
   paintFogCircle,
 } from "../src/core/fog";
 import { projectForPlayer } from "../src/core/projection";
+import {
+  defaultGridSettings,
+  formatRulerLength,
+  hexCenter,
+  pathLength,
+  snapDeltaToGrid,
+  snapPointToGrid,
+  tryValidateGrid,
+} from "../src/core/grid";
 import {
   createEmptyProfile,
   nameFor,
@@ -1559,5 +1571,104 @@ assert(
     !("generation" in feedSample.projection),
   "проекция не несёт заметок, тумана и спек генерации",
 );
+
+// 55. Итерация 9: сетка, рулетка, баттл-сцена, снап, миграция
+let pg9 = createProject("Итерация 9");
+// 55.1 Сетка: установка, отключение, валидация
+const gridOn = { ...defaultGridSettings(), type: "square" as const, size: 40, snap: true };
+pg9 = setMapGrid(pg9, pg9.rootMapId, gridOn);
+assert(pg9.maps[pg9.rootMapId].grid?.size === 40 && pg9.maps[pg9.rootMapId].grid?.snap === true, "сетка сохраняется на карте");
+pg9 = setMapGrid(pg9, pg9.rootMapId, undefined);
+assert(pg9.maps[pg9.rootMapId].grid === undefined, "setMapGrid(undefined) выключает сетку");
+pg9 = setMapGrid(pg9, pg9.rootMapId, gridOn);
+// Миграция: старый проект без grid открывается; битый grid не роняет загрузку
+const noGrid = JSON.parse(serializeProject(createProject("Без сетки"))) as Record<string, unknown>;
+delete (noGrid.maps as Record<string, Record<string, unknown>>)[noGrid.rootMapId as string].grid;
+const migratedNoGrid = deserializeProject(JSON.stringify(noGrid));
+assert(migratedNoGrid.maps[migratedNoGrid.rootMapId].grid === undefined, "миграция: проект без grid открывается, сетка отсутствует");
+const brokenGrid = JSON.parse(serializeProject(pg9)) as Record<string, unknown>;
+(brokenGrid.maps as Record<string, Record<string, unknown>>)[pg9.rootMapId].grid = { size: "мусор", opacity: 42 };
+const repairedGrid = deserializeProject(JSON.stringify(brokenGrid));
+assert(
+  repairedGrid.maps[repairedGrid.rootMapId].grid !== undefined &&
+    repairedGrid.maps[repairedGrid.rootMapId].grid!.opacity <= 1,
+  "миграция: битая сетка нормализуется без краха",
+);
+assert(tryValidateGrid(null) === undefined && tryValidateGrid({})?.type === "square", "tryValidateGrid толерантен");
+// 55.2 Снап: точки и дельты прилипают к шагу сетки
+const sqGrid = { ...defaultGridSettings(), type: "square" as const, size: 50 };
+assert(snapPointToGrid(sqGrid, { x: 61, y: 24 }).x === 50, "снап квадратной сетки: X к ближайшему узлу");
+assert(snapPointToGrid(sqGrid, { x: 61, y: 24 }).y === 0, "снап квадратной сетки: Y к ближайшему узлу");
+const hexGrid = { ...defaultGridSettings(), type: "hex" as const, size: 60 };
+const hexSnap = snapPointToGrid(hexGrid, { x: 30, y: 10 });
+const hexSnap2 = snapPointToGrid(hexGrid, { x: 30, y: 10 });
+assert(hexSnap.x === hexSnap2.x && hexSnap.y === hexSnap2.y, "снап гексов детерминирован");
+assert(
+  Math.hypot(hexSnap.x - 0, hexSnap.y - 0) < 60 && Math.abs(hexSnap.x - 30) <= 30,
+  "снап гексов: результат — ближайший центр ячейки",
+);
+const hc = hexCenter(hexGrid, 0, 0);
+assert(snapPointToGrid(hexGrid, hc).x === hc.x && snapPointToGrid(hexGrid, hc).y === hc.y, "центр гекса снапится к самому себе");
+const snappedDelta = snapDeltaToGrid(sqGrid, 73, 26);
+assert(snappedDelta.x === 50 && snappedDelta.y === 50, "снап дельты группы к целому числу ячеек");
+// 55.3 Рулетка: единицы измерения
+const rulerLen = formatRulerLength(100, sqGrid, { enabled: true, unitsPerCell: 2, unitLabel: "км" });
+assert(rulerLen.includes("100 ед") && rulerLen.includes("2 кл = 4 км"), "рулетка: клетки и единицы масштава на клетку");
+const rulerLen2 = formatRulerLength(100, undefined, { enabled: true, unitsPerWorldUnit: 0.5, unitLabel: "мили" });
+assert(rulerLen2.includes("50 мили"), "рулетка: пересчёт через единицы на условную единицу");
+const rulerLen3 = formatRulerLength(100, sqGrid, undefined);
+assert(rulerLen3.includes("2 кл") && !rulerLen3.includes("км"), "рулетка без масштаба: только клетки");
+assert(pathLength([{ x: 0, y: 0 }, { x: 30, y: 40 }, { x: 30, y: 90 }]) === 100, "длина ломаной рулетки");
+// 55.4 Конвертация региона в баттл-сцену
+let pb = createProject("Баттл");
+const lineTypeId = pb.legend.find((t) => t.shape === "line")!.id;
+const pbLine = createLinePrimitive(pb.maps[pb.rootMapId], lineTypeId, [{ x: 10, y: 10 }, { x: 60, y: 10 }]);
+pb = addPrimitive(pb, pb.rootMapId, pbLine);
+const pbManual = { ...createLinePrimitive(pb.maps[pb.rootMapId], lineTypeId, [{ x: 20, y: 20 }, { x: 80, y: 40 }]), locked: true };
+pb = addPrimitive(pb, pb.rootMapId, pbManual);
+const pbLoc = addLocation(pb, pb.rootMapId, 30, 30);
+pb = pbLoc.project;
+const pbOutside = createLinePrimitive(pb.maps[pb.rootMapId], lineTypeId, [{ x: 500, y: 500 }, { x: 600, y: 500 }]);
+pb = addPrimitive(pb, pb.rootMapId, pbOutside);
+pb = setMapScale(pb, pb.rootMapId, { enabled: true, unitsPerCell: 5, unitLabel: "м" });
+const region = { x: 0, y: 0, width: 100, height: 100 };
+const contents = countRegionContents(pb.maps[pb.rootMapId], region);
+assert(contents.primitives.length === 2 && contents.markers.length === 1, "подсчёт содержимого региона: только полностью внутри");
+const conv = convertRegionToBattleMap(pb, pb.rootMapId, region);
+const battleMap = conv.project.maps[conv.mapId];
+assert(!!battleMap, "баттл-карта создана");
+assert(battleMap.parentId === pb.rootMapId, "баттл-карта — дочерняя");
+assert(battleMap.grid?.enabled === true, "сетка на баттл-карте включена автоматически");
+assert(battleMap.scale?.unitsPerCell === 5, "масштаб (единицы на клетку) наследуется");
+assert(battleMap.primitives.length === 2 && battleMap.entities.length === 1, "копии примитивов и маркеров в сцене");
+const copiedLocked = battleMap.primitives.find((p) => p.locked);
+assert(copiedLocked !== undefined && copiedLocked.origin === "manual", "копия сохраняет origin и блокировку");
+const copiedLine = battleMap.primitives.find((p) => p.id !== copiedLocked?.id)!;
+assert(copiedLine.points[0].x === 10 && copiedLine.points[0].y === 10, "координаты копий сдвинуты в начало региона");
+const copiedMarker = battleMap.entities[0];
+assert(copiedMarker.targetMapId === pbLoc.mapId && copiedMarker.x === 30 && copiedMarker.y === 30, "маркер копии сохраняет ссылку на целевую карту");
+// Исходная карта не пострадала
+const srcAfter = conv.project.maps[pb.rootMapId];
+assert(srcAfter.primitives.length === 3, "исходная карта: примитивы не удалены");
+assert(srcAfter.entities.some((e) => e.targetMapId === conv.mapId), "на исходной карте появился маркер-ссылка на сцену");
+// Откат одной записью
+let hb = createHistory(pb);
+hb = record(
+  hb,
+  makeEntry(
+    { operationType: "map.convertedToBattle", description: "Регион развёрнут в баттл-сцену", mapId: pb.rootMapId },
+    conv.project,
+  ),
+);
+assert(hb.entries.length === 1, "конвертация — одна запись истории");
+const convUndo = undo(hb);
+assert(
+  convUndo !== null && convUndo.project.maps[conv.mapId] === undefined &&
+    convUndo.project.maps[pb.rootMapId].entities.length === 1,
+  "undo конвертации удаляет сцену и маркер-ссылку",
+);
+// Масштаб карты: unitsPerCell сохраняется через сериализацию
+const scaleRoundtrip = deserializeProject(serializeProject(conv.project));
+assert(scaleRoundtrip.maps[scaleRoundtrip.rootMapId].scale?.unitsPerCell === 5, "unitsPerCell переживает сохранение");
 
 console.log(`\nВсе ${passed} проверок пройдены`);

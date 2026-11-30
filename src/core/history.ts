@@ -9,6 +9,8 @@ export type OperationType =
   | "map.renamed"
   | "map.deleted"
   | "map.scale"
+  | "map.grid"
+  | "map.convertedToBattle"
   | "marker.created"
   | "marker.renamed"
   | "marker.moved"
@@ -207,6 +209,8 @@ const OPERATION_TYPES = new Set<string>([
   "map.renamed",
   "map.deleted",
   "map.scale",
+  "map.grid",
+  "map.convertedToBattle",
   "marker.created",
   "marker.renamed",
   "marker.moved",

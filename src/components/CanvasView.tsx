@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef } from "react";
 import { legendTypeById, primitiveCenter } from "../core/project";
 import { FOG_TILE_SIZE, maskHidesTile, tileKey, tileOf } from "../core/fog";
+import {
+  formatRulerLength,
+  hexCenter,
+  hexCorners,
+  hexMetrics,
+  pathLength,
+} from "../core/grid";
 import type { MapView, Primitive, Vec2 } from "../core/types";
 import { useAppStore } from "../state/store";
 import FogControls from "./FogControls";
@@ -58,7 +65,7 @@ type DragState =
       curY: number;
     }
   | {
-      mode: "genbounds";
+      mode: "genbounds" | "battlerect";
       pointerId: number;
       startX: number;
       startY: number;
@@ -196,6 +203,8 @@ export default function CanvasView() {
   const fogDraft = useAppStore((s) => s.fogDraft);
   const fogOverlayVisible = useAppStore((s) => s.fogOverlayVisible);
   const fogRadius = useAppStore((s) => s.fogRadius);
+  const rulerPoints = useAppStore((s) => s.rulerPoints);
+  const battleRegionRect = useAppStore((s) => s.battleRegionRect);
   const tool = useAppStore((s) => s.tool);
   const project = useAppStore((s) => s.project);
 
@@ -343,6 +352,76 @@ export default function CanvasView() {
         const s = toS({ x: gx, y: gy });
         ctx.fillRect(s.x - 1, s.y - 1, 2, 2);
       }
+    }
+
+    // Настраиваемая сетка карты (итерация 9) — поверх точечного ориентира,
+    // под примитивами. Только у мастера: в проекцию игрока не попадает
+    // (projectForPlayer отдаёт карту как есть, сетка не передаётся отдельно).
+    const grid = map?.grid;
+    if (map && grid?.enabled) {
+      ctx.save();
+      ctx.strokeStyle = grid.color;
+      ctx.globalAlpha = grid.opacity;
+      ctx.lineWidth = 1;
+      const gLeft = Math.max(left, grid.type === "square" ? Math.floor(left / grid.size) * grid.size : left);
+      if (grid.type === "square") {
+        for (let gx = gLeft; gx <= right; gx += grid.size) {
+          const a = toS({ x: gx, y: top });
+          const b = toS({ x: gx, y: bottom });
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+        }
+        for (let gy = Math.ceil(top / grid.size) * grid.size; gy <= bottom; gy += grid.size) {
+          const a = toS({ x: left, y: gy });
+          const b = toS({ x: right, y: gy });
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+        }
+        if (grid.showCoords) {
+          ctx.globalAlpha = Math.min(1, grid.opacity + 0.25);
+          ctx.fillStyle = grid.color;
+          ctx.font = "10px system-ui, sans-serif";
+          ctx.textAlign = "left";
+          for (let gx = gLeft; gx <= right; gx += grid.size) {
+            for (let gy = Math.ceil(top / grid.size) * grid.size; gy <= bottom; gy += grid.size) {
+              const s = toS({ x: gx, y: gy });
+              ctx.fillText(`${Math.round(gx / grid.size)},${Math.round(gy / grid.size)}`, s.x + 3, s.y + 11);
+            }
+          }
+        }
+      } else {
+        // Гексагональная (pointy-top): шаг между центрами по X = size.
+        const { colW, rowH, radius } = hexMetrics(grid);
+        const minCol = Math.floor(left / colW) - 1;
+        const maxCol = Math.ceil(right / colW) + 1;
+        const minRow = Math.floor(top / rowH) - 1;
+        const maxRow = Math.ceil(bottom / rowH) + 1;
+        for (let col = minCol; col <= maxCol; col += 1) {
+          for (let row = minRow; row <= maxRow; row += 1) {
+            const center = hexCenter(grid, col, row);
+            const corners = hexCorners(center, radius).map(toS);
+            ctx.beginPath();
+            ctx.moveTo(corners[0].x, corners[0].y);
+            for (let i = 1; i < corners.length; i += 1) ctx.lineTo(corners[i].x, corners[i].y);
+            ctx.closePath();
+            ctx.stroke();
+            if (grid.showCoords) {
+              const s = toS(center);
+              ctx.globalAlpha = Math.min(1, grid.opacity + 0.25);
+              ctx.fillStyle = grid.color;
+              ctx.font = "10px system-ui, sans-serif";
+              ctx.textAlign = "center";
+              ctx.fillText(`${col},${row}`, s.x, s.y + 3);
+              ctx.globalAlpha = grid.opacity;
+            }
+          }
+        }
+      }
+      ctx.restore();
     }
 
     const drag = dragRef.current;
@@ -595,6 +674,49 @@ export default function CanvasView() {
         ctx.restore();
       }
 
+      // --- Рулетка (итерация 9.3): только мастер, в проект не пишется ---
+      if (state.tool === "ruler" && map) {
+        const cursor = cursorWorldRef.current;
+        const pts = cursor && state.rulerPoints.length > 0 ? [...state.rulerPoints, cursor] : state.rulerPoints;
+        if (pts.length > 0) {
+          const screen = pts.map(toS);
+          ctx.save();
+          ctx.strokeStyle = "#7fc46b";
+          ctx.fillStyle = "#7fc46b";
+          ctx.lineWidth = 1.5;
+          // Точки измерения.
+          for (const s of screen) {
+            ctx.beginPath();
+            ctx.arc(s.x, s.y, 3, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          // Отрезки и подписи расстояний.
+          ctx.font = "11px system-ui, sans-serif";
+          ctx.textAlign = "center";
+          for (let i = 1; i < pts.length; i += 1) {
+            const a = screen[i - 1];
+            const b = screen[i];
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+            ctx.stroke();
+            const segLen = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+            const label = formatRulerLength(segLen, map.grid, map.scale);
+            ctx.fillText(label, (a.x + b.x) / 2, (a.y + b.y) / 2 - 6);
+          }
+          // Итоговая длина у последней точки.
+          const total = pathLength(pts);
+          const last = screen[screen.length - 1];
+          const totalLabel = `Σ ${formatRulerLength(total, map.grid, map.scale)}`;
+          const tw = ctx.measureText(totalLabel).width;
+          ctx.fillStyle = "rgba(13, 14, 18, 0.85)";
+          ctx.fillRect(last.x - tw / 2 - 5, last.y + 8, tw + 10, 18);
+          ctx.fillStyle = "#7fc46b";
+          ctx.fillText(totalLabel, last.x, last.y + 21);
+          ctx.restore();
+        }
+      }
+
       // --- Предпросмотр черновика (линия/область/перо) ---
       const draft = state.drawingDraft;
       if (draft && draft.points.length > 0) {
@@ -630,15 +752,15 @@ export default function CanvasView() {
         ctx.restore();
       }
 
-      // Рамка мультивыделения.
-      if (drag?.mode === "band" || drag?.mode === "genbounds") {
+      // Рамка мультивыделения / области генерации / региона баттл-сцены.
+      if (drag?.mode === "band" || drag?.mode === "genbounds" || drag?.mode === "battlerect") {
         const x = Math.min(drag.startX, drag.curX);
         const y = Math.min(drag.startY, drag.curY);
         const bw = Math.abs(drag.curX - drag.startX);
         const bh = Math.abs(drag.curY - drag.startY);
         ctx.save();
-        ctx.strokeStyle = drag.mode === "genbounds" ? "#4f8cff" : SELECTION_COLOR;
-        ctx.fillStyle = drag.mode === "genbounds" ? "rgba(79, 140, 255, 0.08)" : "rgba(240, 161, 60, 0.08)";
+        ctx.strokeStyle = drag.mode === "genbounds" ? "#4f8cff" : drag.mode === "battlerect" ? "#c46bd8" : SELECTION_COLOR;
+        ctx.fillStyle = drag.mode === "genbounds" ? "rgba(79, 140, 255, 0.08)" : drag.mode === "battlerect" ? "rgba(196, 107, 216, 0.08)" : "rgba(240, 161, 60, 0.08)";
         ctx.lineWidth = 1;
         ctx.setLineDash([4, 4]);
         ctx.fillRect(x, y, bw, bh);
@@ -774,7 +896,7 @@ export default function CanvasView() {
 
   useEffect(() => {
     draw();
-  }, [project, selectedEntityId, selectedPrimitiveIds, drawingDraft, generationPreview, generationBoundsRect, fogDraft, fogOverlayVisible, fogRadius, tool, draw]);
+  }, [project, selectedEntityId, selectedPrimitiveIds, drawingDraft, generationPreview, generationBoundsRect, fogDraft, fogOverlayVisible, fogRadius, rulerPoints, battleRegionRect, tool, draw]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -896,6 +1018,23 @@ export default function CanvasView() {
           }
           return;
         }
+        case "ruler":
+          // Клик ставит точку измерения; перетаскивание не начинаем.
+          state.rulerAddPoint(world.x, world.y);
+          draw();
+          return;
+        case "battle":
+          // Рамка региона → предпросмотр конвертации (подтверждение в диалоге).
+          dragRef.current = {
+            mode: "battlerect",
+            pointerId: e.pointerId,
+            startX: pos.x,
+            startY: pos.y,
+            curX: pos.x,
+            curY: pos.y,
+          };
+          canvas.setPointerCapture(e.pointerId);
+          return;
         case "fog": {
           const reveal = e.altKey ? !state.fogReveal : state.fogReveal;
           const hit = hitTest(world);
@@ -1038,7 +1177,7 @@ export default function CanvasView() {
             rafPending.current = false;
             useAppStore.getState().setCursor({ x: world.x, y: world.y });
             const s = useAppStore.getState();
-            if ((s.drawingDraft && s.drawingDraft.kind !== "pen") || s.tool === "fog") draw();
+            if ((s.drawingDraft && s.drawingDraft.kind !== "pen") || s.tool === "fog" || s.tool === "ruler") draw();
           });
         }
         return;
@@ -1072,7 +1211,7 @@ export default function CanvasView() {
         drag.liveY = world.y;
         drag.moved = true;
         draw();
-      } else if (drag.mode === "band" || drag.mode === "genbounds") {
+      } else if (drag.mode === "band" || drag.mode === "genbounds" || drag.mode === "battlerect") {
         drag.curX = pos.x;
         drag.curY = pos.y;
         draw();
@@ -1140,6 +1279,22 @@ export default function CanvasView() {
           state.setStatus("Рамка области генерации задана");
         } else {
           state.cancelGenerationBoundsPick();
+        }
+      }
+      if (drag.mode === "battlerect") {
+        const x1 = Math.min(drag.startX, pos.x);
+        const y1 = Math.min(drag.startY, pos.y);
+        const x2 = Math.max(drag.startX, pos.x);
+        const y2 = Math.max(drag.startY, pos.y);
+        if (x2 - x1 >= 8 && y2 - y1 >= 8) {
+          const wa = screenToWorld(x1, y1);
+          const wb = screenToWorld(x2, y2);
+          state.setBattleRegionRect({
+            x: Math.round(Math.min(wa.x, wb.x)),
+            y: Math.round(Math.min(wa.y, wb.y)),
+            width: Math.round(Math.abs(wb.x - wa.x)),
+            height: Math.round(Math.abs(wb.y - wa.y)),
+          });
         }
       }
       if (drag.mode === "band") {

@@ -14,6 +14,13 @@ import ConfirmDialog from "./components/ConfirmDialog";
 export default function App() {
   const branchConfirm = useAppStore((s) => s.branchConfirm);
   const resolveBranchOverwrite = useAppStore((s) => s.resolveBranchOverwrite);
+  const battleRegionPreview = useAppStore((s) => s.battleRegionPreview);
+  const battleMapName = useAppStore((s) => {
+    const map = s.project.maps[s.activeMapId];
+    return map ? `${map.name} — сцена` : "";
+  });
+  const confirmBattleConversion = useAppStore((s) => s.confirmBattleConversion);
+  const cancelBattleConversion = useAppStore((s) => s.cancelBattleConversion);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -100,6 +107,16 @@ export default function App() {
           s.cancelGenerationBoundsPick();
           return;
         }
+        if (s.battleRegionRect) {
+          e.preventDefault();
+          s.cancelBattleConversion();
+          return;
+        }
+        if (s.tool === "ruler" && s.rulerPoints.length > 0) {
+          e.preventDefault();
+          s.rulerClear();
+          return;
+        }
         if (s.labelDraft) {
           e.preventDefault();
           s.cancelLabelDraft();
@@ -167,6 +184,20 @@ export default function App() {
         danger
         onConfirm={() => resolveBranchOverwrite(true)}
         onCancel={() => resolveBranchOverwrite(false)}
+      />
+      <ConfirmDialog
+        open={battleRegionPreview !== null}
+        title="Развернуть регион в баттл-сцену?"
+        message={
+          battleRegionPreview === null
+            ? ""
+            : `Будет создана дочерняя карта «${battleMapName}» с включённой сеткой. ` +
+              `Исходная карта не изменится. Перенесутся копии: примитивов — ${battleRegionPreview.primitives}, ` +
+              `маркеров — ${battleRegionPreview.markers}. Ручная работа сохранит свои признаки (origin, блокировки).`
+        }
+        confirmLabel="Создать сцену"
+        onConfirm={confirmBattleConversion}
+        onCancel={cancelBattleConversion}
       />
     </div>
   );

@@ -273,6 +273,9 @@ input[type="checkbox"] {
 .canvas-wrap.tool-area,
 .canvas-wrap.tool-pen,
 .canvas-wrap.tool-label,
+.canvas-wrap.tool-fog,
+.canvas-wrap.tool-ruler,
+.canvas-wrap.tool-battle,
 .canvas-wrap.tool-delete {
   cursor: crosshair;
 }

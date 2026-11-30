@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { countChildren, legendTypeById } from "../core/project";
-import type { LegendShape, MapScale } from "../core/types";
+import type { GridSettings, LegendShape, MapScale } from "../core/types";
 import {
   useAppStore,
   useSelectedMarker,
@@ -96,6 +96,7 @@ function MapInspector() {
   const [scaleEnabled, setScaleEnabled] = useState(false);
   const [units, setUnits] = useState("");
   const [unitLabel, setUnitLabel] = useState("");
+  const [unitsPerCell, setUnitsPerCell] = useState("");
 
   useEffect(() => {
     setScaleEnabled(map?.scale?.enabled ?? false);
@@ -103,22 +104,25 @@ function MapInspector() {
       map?.scale?.unitsPerWorldUnit !== undefined ? String(map.scale.unitsPerWorldUnit) : "",
     );
     setUnitLabel(map?.scale?.unitLabel ?? "");
+    setUnitsPerCell(map?.scale?.unitsPerCell !== undefined ? String(map.scale.unitsPerCell) : "");
   }, [map?.id, map?.scale]);
 
   if (!map) return null;
 
   const parent = map.parentId ? project.maps[map.parentId] : null;
 
-  const commitScale = (enabled: boolean, unitsValue: string, labelValue: string) => {
+  const commitScale = (enabled: boolean, unitsValue: string, labelValue: string, perCellValue: string) => {
     if (!enabled) {
       setScale(map.id, undefined);
       return;
     }
     const n = Number(unitsValue);
+    const perCell = Number(perCellValue);
     const scale: MapScale = {
       enabled: true,
       unitsPerWorldUnit: Number.isFinite(n) && n > 0 ? n : undefined,
       unitLabel: labelValue.trim() || undefined,
+      unitsPerCell: Number.isFinite(perCell) && perCell > 0 ? perCell : undefined,
     };
     setScale(map.id, scale);
   };
@@ -163,7 +167,7 @@ function MapInspector() {
             checked={scaleEnabled}
             onChange={(e) => {
               setScaleEnabled(e.target.checked);
-              commitScale(e.target.checked, units, unitLabel);
+              commitScale(e.target.checked, units, unitLabel, unitsPerCell);
             }}
           />{" "}
           Задать масштаб
@@ -178,7 +182,7 @@ function MapInspector() {
               min={0}
               value={units}
               onChange={(e) => setUnits(e.target.value)}
-              onBlur={() => commitScale(true, units, unitLabel)}
+              onBlur={() => commitScale(true, units, unitLabel, unitsPerCell)}
             />
           </div>
           <div className="field">
@@ -188,14 +192,160 @@ function MapInspector() {
               value={unitLabel}
               placeholder="км"
               onChange={(e) => setUnitLabel(e.target.value)}
-              onBlur={() => commitScale(true, units, unitLabel)}
+              onBlur={() => commitScale(true, units, unitLabel, unitsPerCell)}
+            />
+          </div>
+          <div className="field">
+            <label>Единиц на клетку сетки (для рулетки)</label>
+            <input
+              type="number"
+              min={0}
+              value={unitsPerCell}
+              placeholder="не задано"
+              onChange={(e) => setUnitsPerCell(e.target.value)}
+              onBlur={() => commitScale(true, units, unitLabel, unitsPerCell)}
             />
           </div>
         </>
       )}
+
+      <GridSection mapId={map.id} grid={map.grid} />
       <div className="hint">
         Чтобы создать локацию, включите инструмент «Добавить локацию» и кликните по холсту.
       </div>
+    </>
+  );
+}
+
+function GridSection({ mapId, grid }: { mapId: string; grid: GridSettings | undefined }) {
+  const setGrid = useAppStore((s) => s.setGrid);
+  const [enabled, setEnabled] = useState(grid?.enabled ?? false);
+  const [type, setType] = useState<GridSettings["type"]>(grid?.type ?? "square");
+  const [size, setSize] = useState(grid?.size !== undefined ? String(grid.size) : "50");
+  const [color, setColor] = useState(grid?.color ?? "#8a93a8");
+  const [opacity, setOpacity] = useState(grid?.opacity ?? 0.35);
+  const [showCoords, setShowCoords] = useState(grid?.showCoords ?? false);
+  const [snap, setSnap] = useState(grid?.snap ?? false);
+
+  useEffect(() => {
+    setEnabled(grid?.enabled ?? false);
+    setType(grid?.type ?? "square");
+    setSize(grid?.size !== undefined ? String(grid.size) : "50");
+    setColor(grid?.color ?? "#8a93a8");
+    setOpacity(grid?.opacity ?? 0.35);
+    setShowCoords(grid?.showCoords ?? false);
+    setSnap(grid?.snap ?? false);
+  }, [mapId, grid]);
+
+  const commit = (patch: Partial<GridSettings>) => {
+    const n = Number(size);
+    const next: GridSettings = {
+      enabled,
+      type,
+      size: Number.isFinite(n) && n >= 1 ? n : 50,
+      color: color || "#8a93a8",
+      opacity,
+      showCoords,
+      snap,
+      ...patch,
+    };
+    setGrid(mapId, next);
+  };
+
+  return (
+    <>
+      <h2>Сетка</h2>
+      <div className="field">
+        <label>
+          <input
+            type="checkbox"
+            checked={enabled}
+            onChange={(e) => {
+              setEnabled(e.target.checked);
+              commit({ enabled: e.target.checked });
+            }}
+          />{" "}
+          Показывать сетку
+        </label>
+      </div>
+      {enabled && (
+        <>
+          <div className="field">
+            <label>Тип сетки</label>
+            <select
+              value={type}
+              onChange={(e) => {
+                const v = e.target.value === "hex" ? "hex" : "square";
+                setType(v);
+                commit({ type: v });
+              }}
+            >
+              <option value="square">Квадратная</option>
+              <option value="hex">Гексагональная</option>
+            </select>
+          </div>
+          <div className="field">
+            <label>Размер ячейки (усл. ед.)</label>
+            <input
+              type="number"
+              min={1}
+              value={size}
+              onChange={(e) => setSize(e.target.value)}
+              onBlur={() => commit({})}
+            />
+          </div>
+          <div className="field">
+            <label>Цвет линий</label>
+            <input
+              type="color"
+              value={color}
+              onChange={(e) => setColor(e.target.value)}
+              onBlur={() => commit({})}
+            />
+          </div>
+          <div className="field">
+            <label>Прозрачность: {Math.round(opacity * 100)}%</label>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={opacity}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setOpacity(v);
+                commit({ opacity: v });
+              }}
+            />
+          </div>
+          <div className="field">
+            <label>
+              <input
+                type="checkbox"
+                checked={showCoords}
+                onChange={(e) => {
+                  setShowCoords(e.target.checked);
+                  commit({ showCoords: e.target.checked });
+                }}
+              />{" "}
+              Подписи координат
+            </label>
+          </div>
+          <div className="field">
+            <label>
+              <input
+                type="checkbox"
+                checked={snap}
+                onChange={(e) => {
+                  setSnap(e.target.checked);
+                  commit({ snap: e.target.checked });
+                }}
+              />{" "}
+              Привязка объектов к сетке (снап)
+            </label>
+          </div>
+        </>
+      )}
     </>
   );
 }
