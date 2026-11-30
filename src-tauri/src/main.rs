@@ -16,6 +16,7 @@ fn main() {
             commands::profile_delete,
             commands::toggle_player_window,
             commands::player_window_open,
+            commands::player_feed_send,
         ])
         .setup(|app| {
             if let Ok(dir) = app.path().app_data_dir() {

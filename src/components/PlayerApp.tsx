@@ -27,6 +27,7 @@ export default function PlayerApp() {
     let unlisten: (() => void) | null = null;
     void listen<PlayerFeedPayload>(PLAYER_FEED_EVENT, (event) => {
       setFeed(event.payload);
+      setLastUpdate(new Date());
       if (followRef.current) {
         viewRef.current = { ...event.payload.camera };
       }
@@ -37,15 +38,30 @@ export default function PlayerApp() {
       if (cancelled) fn();
       else {
         unlisten = fn;
+        setListenerReady(true);
         void emit(PLAYER_READY_EVENT).catch(() => undefined);
       }
     });
+    // Фокус окна — ещё одна точка синхронизации: если рукопожатие
+    // потерялось, при фокусе снимок запросится заново.
+    const onFocus = () => {
+      if (listenerReadyRef.current) {
+        void emit(PLAYER_READY_EVENT).catch(() => undefined);
+      }
+    };
+    window.addEventListener("focus", onFocus);
     return () => {
       cancelled = true;
       unlisten?.();
+      window.removeEventListener("focus", onFocus);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
+  const [listenerReady, setListenerReady] = useState(false);
+  const listenerReadyRef = useRef(false);
+  listenerReadyRef.current = listenerReady;
 
   const draw = () => {
     const canvas = canvasRef.current;
@@ -256,6 +272,13 @@ export default function PlayerApp() {
           Следовать за камерой мастера
         </label>
         <span className="player-counter">Видимых объектов: {visibleCount}</span>
+        <span className="player-feed-state" title="Состояние канала от мастера">
+          {listenerReady
+            ? lastUpdate
+              ? `Канал активен · обновлено ${lastUpdate.toLocaleTimeString("ru-RU")}`
+              : "Канал активен · ожидаем снимок от мастера…"
+            : "Подключение канала…"}
+        </span>
       </div>
       <div ref={wrapRef} className="player-canvas-wrap">
         <canvas ref={canvasRef} />

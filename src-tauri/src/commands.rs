@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 const AUTOSAVE_NAME: &str = "autosave.mapkg";
 const PLAYER_WINDOW_LABEL: &str = "player";
@@ -28,6 +28,18 @@ pub fn toggle_player_window(app: AppHandle) -> Result<bool, String> {
 #[tauri::command]
 pub fn player_window_open(app: AppHandle) -> bool {
     app.get_webview_window(PLAYER_WINDOW_LABEL).is_some()
+}
+
+/// Рассылка снимка проекции окну игрока (итерация 8). Мастер передаёт
+/// готовый JSON-полезной нагрузки; основной процесс рассылает его всем
+/// окнам событием. Надёжнее, чем emit из JS-контекста окна в окно:
+/// доставку гарантирует ядро Tauri, а не межпроцессный IPC вебвью.
+pub const PLAYER_FEED_EVENT: &str = "player:feed";
+
+#[tauri::command]
+pub fn player_feed_send(app: AppHandle, payload: serde_json::Value) -> Result<(), String> {
+    app.emit(PLAYER_FEED_EVENT, payload)
+        .map_err(|e| format!("Не удалось отправить снимок окну игрока: {e}"))
 }
 
 /* ---------- Библиотека профилей: ~/.mapgen/profiles ---------- */

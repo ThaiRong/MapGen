@@ -1,8 +1,8 @@
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { emit, listen } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { PLAYER_FEED_EVENT, PLAYER_READY_EVENT, type PlayerFeedPayload } from "../core/playerFeed";
+import { PLAYER_READY_EVENT, type PlayerFeedPayload } from "../core/playerFeed";
 import { projectForPlayer } from "../core/projection";
 import {
   addLegendType,
@@ -2754,9 +2754,25 @@ function emitPlayerFeed(immediate = false): void {
           }
         : { centerX: 0, centerY: 0, zoom: 1 },
     };
-    void emit(PLAYER_FEED_EVENT, payload).catch(() => {
-      // Окно закрыто или нет среды Tauri — тихо игнорируем.
-    });
+    // Доставку выполняет основной процесс Tauri (emit_all из Rust) —
+    // надёжнее, чем emit из JS одного окна в другое.
+    void invoke("player_feed_send", { payload })
+      .then(() => {
+        if (immediate) {
+          const count =
+            payload.projection.primitives.length +
+            payload.projection.markers.length +
+            payload.projection.tokens.length;
+          useAppStore.setState({
+            status: `Окну игрока отправлен снимок: карта «${payload.mapName}», объектов: ${count}`,
+          });
+        }
+      })
+      .catch((e) => {
+        useAppStore.setState({
+          status: e instanceof Error ? e.message : "Не удалось отправить снимок окну игрока",
+        });
+      });
   };
   if (immediate) {
     doEmit();
