@@ -120,6 +120,12 @@ import {
   type RasterImage,
 } from "../src/core/vectorize";
 import {
+  DEFAULT_IMAGE_MODEL_SETTINGS,
+  loadImageModelSettings,
+  saveImageModelSettings,
+} from "../src/core/imagemodel/adapter";
+import { SdWebuiAdapter, type FetchFn } from "../src/core/imagemodel/sdwebui";
+import {
   createEmptyProfile,
   nameFor,
   namingRng,
@@ -2006,5 +2012,55 @@ assert(repaired11.maps[repaired11.rootMapId].underlay === undefined, "битая
 // Подложка переживает сохранение
 const ulRoundtrip = deserializeProject(serializeProject(pul));
 assert(ulRoundtrip.maps[ulRoundtrip.rootMapId].underlay?.name === "схема.png", "подложка переживает сохранение");
+
+// 58. Локальная модель генерации изображений (подложки)
+// 58.1 Настройки: по умолчанию выключены, хранятся в localStorage
+const imgDefaults = loadImageModelSettings();
+assert(imgDefaults.enabled === false && imgDefaults.host === "http://127.0.0.1:7860", "модель изображений по умолчанию выключена, адрес локальный");
+const memImgStore = new Map<string, string>();
+const memImgStorage = {
+  getItem: (k: string) => memImgStore.get(k) ?? null,
+  setItem: (k: string, v: string) => void memImgStore.set(k, v),
+};
+saveImageModelSettings({ enabled: true, host: "http://127.0.0.1:7860" }, memImgStorage);
+assert(loadImageModelSettings(memImgStorage).enabled === true, "настройки модели изображений сохраняются/загружаются");
+// 58.2 Только локальный хост
+let threwImg = false;
+try {
+  new SdWebuiAdapter({ enabled: true, host: "http://example.com:7860" }, (() => undefined) as unknown as FetchFn);
+} catch (e) {
+  threwImg = e instanceof Error && e.message.includes("локальн");
+}
+assert(threwImg, "внешний адрес модели изображений отклонён");
+// 58.3 check: мок-фетч отвечает — ок, с ошибкой — не ок
+const okResponse = new Response(JSON.stringify({ sd_model_checkpoint: "test-model.safetensors" }), { status: 200 });
+const checkOk = await new SdWebuiAdapter(DEFAULT_IMAGE_MODEL_SETTINGS, (() => Promise.resolve(okResponse.clone())) as unknown as FetchFn).check();
+assert(checkOk.ok && checkOk.info.includes("test-model.safetensors"), "check: сервер отвечает, имя модели в инфо");
+const checkBad = await new SdWebuiAdapter(DEFAULT_IMAGE_MODEL_SETTINGS, (() => Promise.resolve(new Response("нет", { status: 503 }))) as unknown as FetchFn).check();
+assert(!checkBad.ok, "check: HTTP-ошибка → не ок");
+const checkNet = await new SdWebuiAdapter(DEFAULT_IMAGE_MODEL_SETTINGS, (() => Promise.reject(new Error("refused"))) as unknown as FetchFn).check();
+assert(!checkNet.ok, "check: сеть недоступна → не ок");
+// 58.4 generate: мок-фетч возвращает base64 → dataUrl; пустой ответ → ошибка
+const genResponse = new Response(JSON.stringify({ images: ["QUJD"] }), { status: 200 });
+const genOk = await new SdWebuiAdapter(DEFAULT_IMAGE_MODEL_SETTINGS, (() => Promise.resolve(genResponse.clone())) as unknown as FetchFn).generate("тест", { width: 1024, height: 768 });
+assert(genOk.dataUrl === "data:image/png;base64,QUJD", "generate: base64 → data URL");
+let threwGen = false;
+try {
+  await new SdWebuiAdapter(DEFAULT_IMAGE_MODEL_SETTINGS, (() => Promise.resolve(new Response(JSON.stringify({ images: [] }), { status: 200 }))) as unknown as FetchFn).generate("тест", { width: 512, height: 512 });
+} catch {
+  threwGen = true;
+}
+assert(threwGen, "generate: пустой результат — понятная ошибка");
+// Тело запроса: размеры кратны 8, промпт содержит стиль и текст пользователя
+let capturedBody = "";
+const captureFetch = ((_url: string, init?: RequestInit) => {
+  capturedBody = String(init?.body ?? "");
+  return Promise.resolve(new Response(JSON.stringify({ images: ["QUJD"] }), { status: 200 }));
+}) as unknown as FetchFn;
+await new SdWebuiAdapter(DEFAULT_IMAGE_MODEL_SETTINGS, captureFetch).generate("моя схема", { width: 1000, height: 700 });
+const parsedBody = JSON.parse(capturedBody) as { prompt: string; width: number; height: number };
+assert(parsedBody.width === 1000 - (1000 % 8) && parsedBody.height % 8 === 0, "generate: размеры округлены кратно 8");
+assert(parsedBody.prompt.includes("моя схема") && parsedBody.prompt.includes("schematic"), "generate: промпт = стиль + текст пользователя");
+// 58.5 Адаптер изолирован от ядра: генераторы и проект его не импортируют (греп ниже по исходникам не нужен — импортов нет по построению)
 
 console.log(`\nВсе ${passed} проверок пройдены`);

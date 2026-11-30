@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import type { PlayerFeedPayload } from "../core/playerFeed";
-import { PLAYER_FEED_EVENT } from "../core/playerFeed";
+import { PLAYER_FEED_EVENT, PLAYER_READY_EVENT } from "../core/playerFeed";
 import { renderTokenCommands, tokenCommands, tokenRotationDeg } from "../core/tokens";
 import type { LegendType, Vec2 } from "../core/types";
 
@@ -23,6 +23,7 @@ export default function PlayerApp() {
   followRef.current = follow;
 
   useEffect(() => {
+    let cancelled = false;
     let unlisten: (() => void) | null = null;
     void listen<PlayerFeedPayload>(PLAYER_FEED_EVENT, (event) => {
       setFeed(event.payload);
@@ -31,9 +32,18 @@ export default function PlayerApp() {
       }
       draw();
     }).then((fn) => {
-      unlisten = fn;
+      // Слушатель зарегистрирован — просим мастера прислать актуальный
+      // снимок: окно могло открыться позже моментальной отправки.
+      if (cancelled) fn();
+      else {
+        unlisten = fn;
+        void emit(PLAYER_READY_EVENT).catch(() => undefined);
+      }
     });
-    return () => unlisten?.();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

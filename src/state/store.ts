@@ -1,8 +1,8 @@
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { emit } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { PLAYER_FEED_EVENT, type PlayerFeedPayload } from "../core/playerFeed";
+import { PLAYER_FEED_EVENT, PLAYER_READY_EVENT, type PlayerFeedPayload } from "../core/playerFeed";
 import { projectForPlayer } from "../core/projection";
 import {
   addLegendType,
@@ -149,6 +149,12 @@ import {
   type SpecSuggestion,
 } from "../core/model/adapter";
 import { createAdapter } from "../core/model/ollama";
+import {
+  loadImageModelSettings,
+  saveImageModelSettings,
+  type ImageModelSettings,
+} from "../core/imagemodel/adapter";
+import { createImageAdapter } from "../core/imagemodel/sdwebui";
 import {
   createEmptyProfile,
   validateSettingProfile,
@@ -414,6 +420,14 @@ export interface AppState {
   setModelSettings: (patch: Partial<ModelSettings>) => void;
   checkModelConnection: () => Promise<void>;
   recognizeDescription: (text: string, mode: ModelMode) => Promise<SpecSuggestion | null>;
+
+  /* Локальная модель генерации изображений (подложки) */
+  imageModelSettings: ImageModelSettings;
+  imageModelStatus: "off" | "unknown" | "checking" | "available" | "unavailable";
+  setImageModelSettings: (patch: Partial<ImageModelSettings>) => void;
+  checkImageModelConnection: () => Promise<void>;
+  /** Генерация картинки локальной моделью и установка её подложкой карты. */
+  generateUnderlayFromModel: (mapId: MapId, prompt: string) => Promise<void>;
 
   /* Туман войны (итерация 7) */
   fogRadius: number;
@@ -1331,6 +1345,72 @@ export const useAppStore = create<AppState>()((set, get) => {
         localStorage.setItem(MODEL_SETTINGS_KEY, JSON.stringify(next));
       } catch {
         // localStorage недоступен — настройки живут в сессии
+      }
+    },
+
+    /* ---- Локальная модель генерации изображений (подложки) ---- */
+
+    imageModelSettings: loadImageModelSettings(),
+    imageModelStatus: loadImageModelSettings().enabled ? "unknown" : "off",
+
+    setImageModelSettings: (patch) => {
+      const next = { ...get().imageModelSettings, ...patch };
+      set({
+        imageModelSettings: next,
+        imageModelStatus: next.enabled ? "unknown" : "off",
+      });
+      saveImageModelSettings(next);
+    },
+
+    checkImageModelConnection: async () => {
+      const { imageModelSettings } = get();
+      if (!imageModelSettings.enabled) {
+        set({ imageModelStatus: "off" });
+        return;
+      }
+      set({ imageModelStatus: "checking" });
+      try {
+        const result = await createImageAdapter(imageModelSettings).check();
+        set({ imageModelStatus: result.ok ? "available" : "unavailable" });
+        set({ status: result.info });
+      } catch (e) {
+        set({ imageModelStatus: "unavailable" });
+        set({ status: e instanceof Error ? e.message : "Сервер генерации недоступен" });
+      }
+    },
+
+    generateUnderlayFromModel: async (mapId, prompt) => {
+      const { imageModelSettings } = get();
+      if (!imageModelSettings.enabled) {
+        set({ status: "Включите локальную модель генерации в настройках подложки" });
+        return;
+      }
+      const map = get().project.maps[mapId];
+      if (!map) return;
+      set({ status: "Генерация изображения локальной моделью… (первый запуск может быть долгим)" });
+      try {
+        const image = await createImageAdapter(imageModelSettings).generate(prompt, {
+          width: 1024,
+          height: 768,
+        });
+        // Реальные размеры результата — из декодированной картинки.
+        const raster = await decodeImageDataUrl(image.dataUrl);
+        const ts = new Date().toISOString();
+        get().setUnderlay(mapId, {
+          dataUrl: image.dataUrl,
+          name: `нейросеть: ${prompt.trim().slice(0, 40)}`,
+          naturalWidth: raster.width,
+          naturalHeight: raster.height,
+          opacity: 0.55,
+          visible: true,
+          x: -400,
+          y: -300,
+          worldWidth: 800,
+          createdAt: ts,
+          updatedAt: ts,
+        });
+      } catch (e) {
+        set({ status: e instanceof Error ? e.message : "Генерация не удалась" });
       }
     },
 
@@ -2697,6 +2777,16 @@ useAppStore.subscribe((state, prev) => {
   }
   emitPlayerFeed();
 });
+
+/**
+ * Рукопожатие с окном игрока: оно открывается асинхронно и может пропустить
+ * моментальную отправку из togglePlayerWindow. Когда игрок зарегистрировал
+ * слушателя, он шлёт player:ready — мастер отвечает актуальным снимком.
+ * Слушатель живёт только в окне мастера.
+ */
+if (new URLSearchParams(window.location.search).get("player") !== "1") {
+  void listen(PLAYER_READY_EVENT, () => emitPlayerFeed(true));
+}
 
 export function useSelectedMarker(): LocationLinkEntity | null {
   return useAppStore((s) => {

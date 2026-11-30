@@ -11,6 +11,9 @@ import type { LegendType } from "./types";
 
 export const PLAYER_FEED_EVENT = "player:feed";
 
+/** Окно игрока готово принимать данные — мастер высылает актуальный снимок. */
+export const PLAYER_READY_EVENT = "player:ready";
+
 export interface PlayerFeedPayload {
   mapId: string;
   mapName: string;

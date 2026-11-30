@@ -1115,6 +1115,93 @@ function UnderlaySection({ mapId }: { mapId: string }) {
           />
         </>
       )}
+      <ImageModelBlock mapId={mapId} />
     </>
+  );
+}
+
+/* ---------- Локальная нейросеть для подложек ---------- */
+
+/**
+ * Генерация подложки локальной моделью изображений (только 127.0.0.1,
+ * opt-in). См. docs/LOCAL_IMAGE_MODEL.md. Ядро и генераторы от модели
+ * не зависят: она рисует картинку, которую мастер обводит вручную.
+ */
+function ImageModelBlock({ mapId }: { mapId: string }) {
+  const settings = useAppStore((s) => s.imageModelSettings);
+  const status = useAppStore((s) => s.imageModelStatus);
+  const setImageModelSettings = useAppStore((s) => s.setImageModelSettings);
+  const checkImageModelConnection = useAppStore((s) => s.checkImageModelConnection);
+  const generateUnderlayFromModel = useAppStore((s) => s.generateUnderlayFromModel);
+  const [prompt, setPrompt] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  return (
+    <div className="image-model-block">
+      <h2>Локальная нейросеть (картинки)</h2>
+      <div className="hint">
+        Генерация подложки локальной моделью изображений. Работает только с сервером на
+        этом компьютере (127.0.0.1), полностью офлайн. Установка: docs/LOCAL_IMAGE_MODEL.md.
+      </div>
+      <div className="field">
+        <label>
+          <input
+            type="checkbox"
+            checked={settings.enabled}
+            onChange={(e) => setImageModelSettings({ enabled: e.target.checked })}
+          />{" "}
+          Включить генерацию изображений
+        </label>
+      </div>
+      {settings.enabled && (
+        <>
+          <div className="field">
+            <label>Адрес локального сервера (только 127.0.0.1 / localhost)</label>
+            <input
+              type="text"
+              key={settings.host}
+              defaultValue={settings.host}
+              onBlur={(e) => setImageModelSettings({ host: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              }}
+            />
+          </div>
+          <div className="buttons">
+            <button disabled={status === "checking"} onClick={() => void checkImageModelConnection()}>
+              {status === "checking" ? "Проверка…" : "Проверить соединение"}
+            </button>
+          </div>
+          <div className="field">
+            <label>Описание схемы для генерации</label>
+            <textarea
+              rows={3}
+              placeholder="например: план здания с несколькими комнатами и коридорами, вид сверху"
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+            />
+          </div>
+          <div className="buttons">
+            <button
+              disabled={busy || !prompt.trim() || status !== "available"}
+              title={
+                status !== "available"
+                  ? "Сначала проверьте соединение — сервер должен отвечать"
+                  : "Сгенерировать картинку и подложить под карту"
+              }
+              onClick={() => {
+                setBusy(true);
+                void generateUnderlayFromModel(mapId, prompt).finally(() => setBusy(false));
+              }}
+            >
+              {busy ? "Генерация…" : "Сгенерировать подложку"}
+            </button>
+          </div>
+          {status === "unavailable" && (
+            <div className="hint">Сервер не отвечает. Запустите его локально — см. docs/LOCAL_IMAGE_MODEL.md.</div>
+          )}
+        </>
+      )}
+    </div>
   );
 }
