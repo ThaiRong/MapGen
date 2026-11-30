@@ -10,6 +10,17 @@ import {
 } from "../core/grid";
 import { drawIcon } from "../core/icons";
 import { type TokenEntity } from "../core/tokens";
+import { contentBBox } from "../core/exportArea";
+import { scaleBarValue } from "../core/scaleBar";
+import {
+  MINIMAP_H,
+  MINIMAP_MARGIN,
+  MINIMAP_W,
+  miniToWorld,
+  minimapTransform,
+  minimapWorldRect,
+  worldToMini,
+} from "../core/minimapMath";
 import { getCachedImage } from "./imageCache";
 import { drawTokenBadge, drawTokenFigure, drawTokenLabel } from "./tokenRender";
 import type { MapView, Primitive, Vec2 } from "../core/types";
@@ -90,6 +101,10 @@ type DragState =
       startY: number;
       curX: number;
       curY: number;
+    }
+  | {
+      mode: "minimap";
+      pointerId: number;
     }
   | {
       mode: "fogstroke";
@@ -208,6 +223,16 @@ function isLineOrArea(p: Primitive): p is Extract<Primitive, { kind: "line" | "a
   return p.kind === "line" || p.kind === "area";
 }
 
+/** Прямоугольник мини-карты в экранных координатах. */
+function minimapScreenRect(w: number, h: number) {
+  return {
+    x: w - MINIMAP_W - MINIMAP_MARGIN,
+    y: h - MINIMAP_H - MINIMAP_MARGIN,
+    width: MINIMAP_W,
+    height: MINIMAP_H,
+  };
+}
+
 /** Кэш картинок подложки: dataUrl → Image. Загрузка асинхронна. */
 const underlayImageCache = new Map<string, HTMLImageElement>();
 
@@ -246,6 +271,8 @@ export default function CanvasView() {
   const selectedTokenId = useAppStore((s) => s.selectedTokenId);
   const underlayVersion = useAppStore((s) => s.underlayVersion);
   const battleGen = useAppStore((s) => s.battleGen);
+  const minimapVisible = useAppStore((s) => s.minimapVisible);
+  const cameraRequest = useAppStore((s) => s.cameraRequest);
   const tool = useAppStore((s) => s.tool);
   const project = useAppStore((s) => s.project);
 
@@ -1067,6 +1094,94 @@ export default function CanvasView() {
       }
     }
 
+    // --- Масштабная линейка (итерация 14.3): «круглое» значение, пересчёт при зуме ---
+    if (map) {
+      const sb = scaleBarValue(
+        120,
+        view.zoom,
+        map.scale?.enabled ? map.scale.unitsPerCell : undefined,
+        map.scale?.unitLabel,
+      );
+      const sbLen = sb.worldLength * view.zoom;
+      const sbX = 16;
+      const sbY = h - 20;
+      ctx.save();
+      ctx.strokeStyle = "rgba(215, 217, 224, 0.75)";
+      ctx.fillStyle = "rgba(215, 217, 224, 0.75)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(sbX, sbY - 5);
+      ctx.lineTo(sbX, sbY + 5);
+      ctx.moveTo(sbX, sbY);
+      ctx.lineTo(sbX + sbLen, sbY);
+      ctx.moveTo(sbX + sbLen, sbY - 5);
+      ctx.lineTo(sbX + sbLen, sbY + 5);
+      ctx.stroke();
+      ctx.font = "11px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(sb.label, sbX + sbLen / 2, sbY - 8);
+      ctx.restore();
+    }
+
+    // --- Мини-карта (итерация 14.2): обзор, рамка вьюпорта, клик/драг ---
+    if (state.minimapVisible && map) {
+      const mr = minimapScreenRect(w, h);
+      const viewRect = {
+        x: view.centerX - w / 2 / view.zoom,
+        y: view.centerY - h / 2 / view.zoom,
+        width: w / view.zoom,
+        height: h / view.zoom,
+      };
+      const world = minimapWorldRect(contentBBox(map), viewRect);
+      const t = minimapTransform(world, mr.width, mr.height);
+      ctx.save();
+      ctx.translate(mr.x, mr.y);
+      ctx.fillStyle = "rgba(13, 14, 18, 0.88)";
+      ctx.fillRect(0, 0, mr.width, mr.height);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(0.5, 0.5, mr.width - 1, mr.height - 1);
+      // Содержимое: области/линии — контуры, точки/маркеры/токены — точками.
+      ctx.strokeStyle = "rgba(215, 217, 224, 0.5)";
+      ctx.fillStyle = "rgba(215, 217, 224, 0.5)";
+      ctx.lineWidth = 1;
+      for (const p of map.primitives) {
+        if (!p.visible) continue;
+        if (p.kind === "line" || p.kind === "area") {
+          if (p.points.length < 2) continue;
+          ctx.beginPath();
+          const s0 = worldToMini(t, p.points[0]);
+          ctx.moveTo(s0.x, s0.y);
+          for (let i = 1; i < p.points.length; i += 1) {
+            const s = worldToMini(t, p.points[i]);
+            ctx.lineTo(s.x, s.y);
+          }
+          if (p.kind === "area") ctx.closePath();
+          ctx.stroke();
+        } else {
+          const s = worldToMini(t, { x: p.x, y: p.y });
+          ctx.fillRect(s.x - 1, s.y - 1, 2, 2);
+        }
+      }
+      ctx.fillStyle = "#4f8cff";
+      for (const e of map.entities) {
+        const s = worldToMini(t, { x: e.x, y: e.y });
+        ctx.fillRect(s.x - 1.5, s.y - 1.5, 3, 3);
+      }
+      ctx.fillStyle = "#f0a13c";
+      for (const tk of map.tokens ?? []) {
+        const s = worldToMini(t, { x: tk.x, y: tk.y });
+        ctx.fillRect(s.x - 1.5, s.y - 1.5, 3, 3);
+      }
+      // Рамка видимой области.
+      const va = worldToMini(t, { x: viewRect.x, y: viewRect.y });
+      const vb = worldToMini(t, { x: viewRect.x + viewRect.width, y: viewRect.y + viewRect.height });
+      ctx.strokeStyle = "#7fc46b";
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(va.x, va.y, vb.x - va.x, vb.y - va.y);
+      ctx.restore();
+    }
+
     if (Math.abs(state.viewZoom - view.zoom) > 0.001) {
       state.setViewZoom(view.zoom);
     }
@@ -1096,7 +1211,31 @@ export default function CanvasView() {
 
   useEffect(() => {
     draw();
-  }, [project, selectedEntityId, selectedPrimitiveIds, selectedTokenId, underlayVersion, battleGen, drawingDraft, generationPreview, generationBoundsRect, fogDraft, fogOverlayVisible, fogRadius, rulerPoints, battleRegionRect, tool, draw]);
+  }, [project, selectedEntityId, selectedPrimitiveIds, selectedTokenId, underlayVersion, battleGen, minimapVisible, drawingDraft, generationPreview, generationBoundsRect, fogDraft, fogOverlayVisible, fogRadius, rulerPoints, battleRegionRect, tool, draw]);
+
+  // Запросы камеры извне (итерация 14.4): Ctrl+0 — вся карта, Ctrl+1 — 100%.
+  useEffect(() => {
+    if (!cameraRequest) return;
+    const map = useAppStore.getState().project.maps[useAppStore.getState().activeMapId];
+    const view = viewRef.current;
+    if (cameraRequest.kind === "zoom100") {
+      view.zoom = 1;
+    } else if (map) {
+      const bbox = contentBBox(map);
+      if (bbox) {
+        const { w, h } = size();
+        view.centerX = bbox.x + bbox.width / 2;
+        view.centerY = bbox.y + bbox.height / 2;
+        view.zoom = Math.min(
+          MAX_ZOOM,
+          Math.max(MIN_ZOOM, Math.min(w / (bbox.width * 1.1), h / (bbox.height * 1.1))),
+        );
+      }
+    }
+    draw();
+    schedulePersistView();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cameraRequest, draw]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -1158,6 +1297,32 @@ export default function CanvasView() {
       }
 
       if (e.button !== 0) return;
+
+      // Мини-карта (итерация 14.2): клик/драг двигают камеру.
+      if (state.minimapVisible && state.project.maps[state.activeMapId]) {
+        const { w: mw, h: mh } = size();
+        const mr = minimapScreenRect(mw, mh);
+        if (pos.x >= mr.x && pos.x <= mr.x + mr.width && pos.y >= mr.y && pos.y <= mr.y + mr.height) {
+          const map = state.project.maps[state.activeMapId];
+          const view = viewRef.current;
+          const viewRect = {
+            x: view.centerX - mw / 2 / view.zoom,
+            y: view.centerY - mh / 2 / view.zoom,
+            width: mw / view.zoom,
+            height: mh / view.zoom,
+          };
+          const world = minimapWorldRect(contentBBox(map), viewRect);
+          const t = minimapTransform(world, mr.width, mr.height);
+          const target = miniToWorld(t, { x: pos.x - mr.x, y: pos.y - mr.y });
+          view.centerX = target.x;
+          view.centerY = target.y;
+          dragRef.current = { mode: "minimap", pointerId: e.pointerId };
+          canvas.setPointerCapture(e.pointerId);
+          draw();
+          schedulePersistView();
+          return;
+        }
+      }
 
       // Постановка токена из базы — в любом инструменте, пока активна.
       if (state.tokenPlacement) {
@@ -1437,6 +1602,26 @@ export default function CanvasView() {
         drag.moved = true;
         draw();
         schedulePersistView();
+      } else if (drag.mode === "minimap") {
+        const state2 = useAppStore.getState();
+        const map = state2.project.maps[state2.activeMapId];
+        if (map && state2.minimapVisible) {
+          const { w: mw, h: mh } = size();
+          const mr = minimapScreenRect(mw, mh);
+          const view = viewRef.current;
+          const viewRect = {
+            x: view.centerX - mw / 2 / view.zoom,
+            y: view.centerY - mh / 2 / view.zoom,
+            width: mw / view.zoom,
+            height: mh / view.zoom,
+          };
+          const t = minimapTransform(minimapWorldRect(contentBBox(map), viewRect), mr.width, mr.height);
+          const target = miniToWorld(t, { x: pos.x - mr.x, y: pos.y - mr.y });
+          view.centerX = target.x;
+          view.centerY = target.y;
+          draw();
+          schedulePersistView();
+        }
       } else if (drag.mode === "pen") {
         useAppStore.getState().penAddPoint(world.x, world.y);
         drag.moved = true;

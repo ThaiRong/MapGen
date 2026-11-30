@@ -4,19 +4,20 @@ import ArchiveDialog from "./ArchiveDialog";
 import PrimitivesDialog from "./PrimitivesDialog";
 import ProfilesDialog from "./ProfilesDialog";
 import TokensDialog from "./TokensDialog";
+import ExportDialog from "./ExportDialog";
 import ConfirmDialog from "./ConfirmDialog";
 
 const TOOLS: { id: Tool; label: string; title: string }[] = [
-  { id: "select", label: "Выбор", title: "Выбор и перемещение объектов; рамка — мультивыделение; Shift+клик — добавить к выбору; Esc — снять выделение" },
-  { id: "point", label: "Точка", title: "Клик по холсту ставит точку" },
-  { id: "line", label: "Линия", title: "Клики ставят точки линии; Enter, двойной клик или Esc" },
-  { id: "area", label: "Область", title: "Клики ставят вершины полигона; Enter, двойной клик, клик по первой вершине или Esc" },
-  { id: "pen", label: "Перо", title: "Свободное рисование линии (как в Paint): зажмите и ведите; Esc — отменить" },
-  { id: "label", label: "Подпись", title: "Клик по холсту открывает поле текста подписи" },
-  { id: "add-location", label: "Локация", title: "Клик по холсту создаёт маркер и дочернюю карту" },
-  { id: "fog", label: "Туман", title: "Кисть тумана войны: раскрыть/скрыть области карты по категориям" },
-  { id: "ruler", label: "Рулетка", title: "Измерение расстояний: клики ставят точки, Esc — очистить. Видно только мастеру" },
-  { id: "battle", label: "Баттл", title: "Выделите рамкой регион — он развернётся в дочернюю баттл-карту с сеткой" },
+  { id: "select", label: "Выбор", title: "Выбор и перемещение (V); рамка — мультивыделение; Shift+клик — добавить к выбору; Esc — снять выделение" },
+  { id: "point", label: "Точка", title: "Клик по холсту ставит точку (T)" },
+  { id: "line", label: "Линия", title: "Клики ставят точки линии (L); Enter, двойной клик или Esc" },
+  { id: "area", label: "Область", title: "Клики ставят вершины полигона (A); Enter, двойной клик, клик по первой вершине или Esc" },
+  { id: "pen", label: "Перо", title: "Свободное рисование линии (P): зажмите и ведите; Esc — отменить" },
+  { id: "label", label: "Подпись", title: "Клик по холсту открывает поле текста подписи (B)" },
+  { id: "add-location", label: "Локация", title: "Клик по холсту создаёт маркер и дочернюю карту (M)" },
+  { id: "fog", label: "Туман", title: "Кисть тумана войны (F): раскрыть/скрыть области карты по категориям" },
+  { id: "ruler", label: "Рулетка", title: "Измерение расстояний (R): клики ставят точки, Esc — очистить. Видно только мастеру" },
+  { id: "battle", label: "Баттл", title: "Режимы поля боя (G): копировать регион или сгенерировать поле боя" },
   { id: "delete", label: "Удаление", title: "Клик по объекту удаляет его" },
 ];
 
@@ -39,6 +40,7 @@ export default function Toolbar() {
   const [primitivesOpen, setPrimitivesOpen] = useState(false);
   const [profilesOpen, setProfilesOpen] = useState(false);
   const [tokensOpen, setTokensOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
 
   const store = useAppStore.getState();
 
@@ -85,6 +87,9 @@ export default function Toolbar() {
           title="Вставить копию примитива (Ctrl+V)"
         >
           Вставить
+        </button>
+        <button onClick={() => setExportOpen(true)} title="Экспорт текущей карты в PNG (печать, шеринг, документация)">
+          Экспорт
         </button>
         <button
           className={historyPanelOpen ? "active" : undefined}
@@ -149,6 +154,7 @@ export default function Toolbar() {
       <PrimitivesDialog open={primitivesOpen} onClose={() => setPrimitivesOpen(false)} />
       <ProfilesDialog open={profilesOpen} onClose={() => setProfilesOpen(false)} />
       <TokensDialog open={tokensOpen} onClose={() => setTokensOpen(false)} />
+      <ExportDialog open={exportOpen} onClose={() => setExportOpen(false)} />
     </div>
   );
 }

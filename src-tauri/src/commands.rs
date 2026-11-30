@@ -39,6 +39,44 @@ pub fn toggle_player_window(app: AppHandle) -> Result<bool, String> {
 /// Событие «окно игрока закрыто крестиком» — оно скрыто, а не уничтожено.
 pub const PLAYER_HIDDEN_EVENT: &str = "player:hidden";
 
+/// Сохранение PNG-экспорта (итерация 14.1): canvas.toDataURL → base64 →
+/// бинарный файл по пути из диалога. Локальный файл, никакой сети.
+#[tauri::command]
+pub fn save_png(path: String, base64: String) -> Result<(), String> {
+    let bytes = decode_base64(&base64).map_err(|e| format!("Не удалось декодировать PNG: {e}"))?;
+    fs::write(&path, bytes).map_err(|e| format!("Не удалось записать файл: {e}"))
+}
+
+fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    fn val(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    let mut acc: u32 = 0;
+    let mut nbits = 0u32;
+    for &c in bytes {
+        if c == b'=' || c == b'\n' || c == b'\r' {
+            continue;
+        }
+        let v = val(c).ok_or_else(|| "недопустимый символ base64".to_string())?;
+        acc = (acc << 6) | v;
+        nbits += 6;
+        if nbits >= 8 {
+            nbits -= 8;
+            out.push((acc >> nbits) as u8);
+        }
+    }
+    Ok(out)
+}
+
 /// Открыто ли окно игрока (для индикации в интерфейсе мастера).
 #[tauri::command]
 pub fn player_window_open(app: AppHandle) -> bool {

@@ -17,6 +17,7 @@ fn main() {
             commands::toggle_player_window,
             commands::player_window_open,
             commands::player_feed_send,
+            commands::save_png,
         ])
         .setup(|app| {
             if let Ok(dir) = app.path().app_data_dir() {

@@ -113,6 +113,9 @@ import {
 import { pixelsToWorld, vectorizeContours } from "../core/vectorize";
 import type { UnderlaySettings } from "../core/types";
 import type { BattleFieldSpec } from "../core/types";
+import { buildExportModel, exportBounds, exportResolution } from "../core/exportArea";
+import { renderExportPng } from "../components/exportImage";
+import { save } from "@tauri-apps/plugin-dialog";
 
 /** Растровые данные data URL — для векторизации и предзагрузки рендера. */
 export function decodeImageDataUrl(dataUrl: string): Promise<{ width: number; height: number; data: Uint8ClampedArray }> {
@@ -205,6 +208,15 @@ export interface LabelDraft {
 const storage = createStorage();
 
 const MODEL_SETTINGS_KEY = "mapgen-model-settings";
+const MINIMAP_KEY = "mapgen-minimap-visible";
+
+function loadMinimapVisible(): boolean {
+  try {
+    return localStorage.getItem(MINIMAP_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
 
 function loadModelSettings(): ModelSettings {
   try {
@@ -479,6 +491,22 @@ export interface AppState {
   stackSameTokensById: (tokenId: EntityId) => void;
   /** Подпись маркера на холсте (итерация 13.2). */
   updateMarkerLabelById: (mapId: MapId, entityId: EntityId, patch: import("../core/project").MarkerLabelPatch) => void;
+
+  /* Экспорт PNG (итерация 14.1): без истории, не меняет проект. */
+  exportPng: (opts: {
+    scaleFactor: number;
+    mode: "content" | "view";
+    playerOnly: boolean;
+    view?: { centerX: number; centerY: number; zoom: number; w: number; h: number };
+  }) => Promise<void>;
+
+  /* Мини-карта и камера (итерация 14.2/14.4) */
+  minimapVisible: boolean;
+  toggleMinimap: () => void;
+  /** Одноразовый запрос камере: fit — вся карта, zoom=1 — 100%. */
+  cameraRequest: { kind: "fit" | "zoom100"; seq: number } | null;
+  requestCameraFit: () => void;
+  requestCameraZoom100: () => void;
   createTokenState: (state: TokenStateDef) => void;
   changeTokenState: (stateId: string, patch: Partial<Omit<TokenStateDef, "id">>) => void;
   removeTokenState: (stateId: string) => void;
@@ -971,6 +999,25 @@ export const useAppStore = create<AppState>()((set, get) => {
       }
     },
 
+    /* ---- Мини-карта и камера (итерация 14.2/14.4) ---- */
+
+    minimapVisible: loadMinimapVisible(),
+    toggleMinimap: () => {
+      const next = !get().minimapVisible;
+      try {
+        localStorage.setItem(MINIMAP_KEY, next ? "1" : "0");
+      } catch {
+        // localStorage недоступен — состояние живёт в сессии.
+      }
+      set({ minimapVisible: next });
+    },
+
+    cameraRequest: null,
+    requestCameraFit: () =>
+      set((s) => ({ cameraRequest: { kind: "fit", seq: (s.cameraRequest?.seq ?? 0) + 1 } })),
+    requestCameraZoom100: () =>
+      set((s) => ({ cameraRequest: { kind: "zoom100", seq: (s.cameraRequest?.seq ?? 0) + 1 } })),
+
     /* ---- Подложка и векторизация (итерация 11) ---- */
 
     underlayVersion: 0,
@@ -1311,6 +1358,43 @@ export const useAppStore = create<AppState>()((set, get) => {
           coalesceKey: `markerLabel:${entityId}`,
         },
       );
+    },
+
+    /* ---- Экспорт PNG (итерация 14.1): вне истории, проект не меняется ---- */
+
+    exportPng: async (opts) => {
+      const { project, activeMapId } = get();
+      const map = project.maps[activeMapId];
+      if (!map) return;
+      set({ status: "Подготовка экспорта…" });
+      try {
+        const model = buildExportModel(map, project.legend, project.tokenStates ?? [], opts.playerOnly);
+        const bounds = exportBounds(map, { mode: opts.mode, view: opts.view });
+        const res = exportResolution(bounds, opts.scaleFactor);
+        const rendered = renderExportPng(model, bounds, res.width, res.height);
+        if (!rendered) {
+          set({ status: "Не удалось отрисовать экспорт" });
+          return;
+        }
+        const target = await save({
+          title: "Экспорт карты в PNG",
+          defaultPath: `${map.name.replace(/[\\/:*?"<>|]/g, "_")}.png`,
+          filters: [{ name: "PNG-изображение", extensions: ["png"] }],
+        });
+        if (!target) {
+          set({ status: "Экспорт отменён" });
+          return;
+        }
+        const base64 = rendered.dataUrl.replace(/^data:image\/png;base64,/, "");
+        await invoke("save_png", { path: target, base64 });
+        set({
+          status:
+            `Экспортировано: ${rendered.width}×${rendered.height} px` +
+            (res.warning ? `. ${res.warning}` : ""),
+        });
+      } catch (e) {
+        set({ status: e instanceof Error ? e.message : "Экспорт не удался" });
+      }
     },
 
     createTokenState: (state) => {

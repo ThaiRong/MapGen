@@ -101,6 +101,39 @@ export default function App() {
         }
         return;
       }
+      // Навигация (итерация 14.4): Ctrl+0 — вся карта, Ctrl+1 — 100%.
+      if ((e.ctrlKey || e.metaKey) && e.key === "0") {
+        e.preventDefault();
+        useAppStore.getState().requestCameraFit();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === "1") {
+        e.preventDefault();
+        useAppStore.getState().requestCameraZoom100();
+        return;
+      }
+      // Горячие клавиши инструментов (итерация 14.4). Одиночные буквы —
+      // после всех Ctrl-комбинаций, чтобы Ctrl+V и прочие не конфликтовали.
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const toolKey: Record<string, import("./state/store").Tool> = {
+          v: "select",
+          t: "point",
+          l: "line",
+          a: "area",
+          p: "pen",
+          b: "label",
+          m: "add-location",
+          f: "fog",
+          r: "ruler",
+          g: "battle",
+        };
+        const mapped = toolKey[e.key.toLowerCase()];
+        if (mapped) {
+          e.preventDefault();
+          useAppStore.getState().setTool(mapped);
+          return;
+        }
+      }
 
       if (!e.ctrlKey && !e.metaKey && (e.key === "+" || e.key === "=")) {
         const s = useAppStore.getState();

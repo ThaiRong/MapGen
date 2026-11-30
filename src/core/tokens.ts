@@ -568,3 +568,11 @@ export function specFromImage(
     updatedAt: nowIso,
   };
 }
+
+/** Состояние по id (для рендера экспорта и холста). */
+export function getStateById(
+  states: TokenStateDef[] | undefined,
+  id: string,
+): TokenStateDef | undefined {
+  return states?.find((s) => s.id === id);
+}

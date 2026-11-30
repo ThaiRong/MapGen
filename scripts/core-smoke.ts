@@ -135,6 +135,21 @@ import {
   MAX_BATTLE_PRIMITIVES,
 } from "../src/core/generation/battleDetail";
 import {
+  buildExportModel,
+  contentBBox,
+  exportBounds,
+  exportResolution,
+  EXPORT_PADDING,
+  MAX_EXPORT_SIDE_PX,
+} from "../src/core/exportArea";
+import { formatCoords, scaleBarValue } from "../src/core/scaleBar";
+import {
+  miniToWorld,
+  minimapTransform,
+  minimapWorldRect,
+  worldToMini,
+} from "../src/core/minimapMath";
+import {
   DEFAULT_IMAGE_MODEL_SETTINGS,
   loadImageModelSettings,
   saveImageModelSettings,
@@ -2341,5 +2356,61 @@ const h13After = updateToken(plabel, plabel.rootMapId, lbAdd.tokenId, { count: 7
 h13 = record(h13, makeEntry({ operationType: "token.updated", description: "count=7" }, h13After));
 const h13Undo = undo(h13);
 assert(h13Undo !== null && (h13Undo.project.maps[h13Undo.project.rootMapId].tokens!.find((t) => t.id === lbAdd.tokenId)?.count ?? 1) !== 7, "стек: undo откатывает count");
+
+// 61. Итерация 14: экспорт PNG, мини-карта, линейка
+// 61.1 Область экспорта: bbox содержимого с полем; режим «текущий вид»
+let pexp = createProject("Экспорт");
+const exLine = createLinePrimitive(pexp.maps[pexp.rootMapId], pexp.legend.find((t) => t.shape === "line")!.id, [
+  { x: -100, y: -50 },
+  { x: 100, y: 50 },
+]);
+pexp = addPrimitive(pexp, pexp.rootMapId, exLine);
+const exLoc = addLocation(pexp, pexp.rootMapId, 400, 300);
+pexp = exLoc.project;
+const exMap = pexp.maps[pexp.rootMapId];
+const exBbox = contentBBox(exMap)!;
+assert(exBbox.x === -100 && exBbox.width === 500 && exBbox.y === -50 && exBbox.height === 350, "экспорт: bbox содержимого");
+const exContent = exportBounds(exMap, { mode: "content" });
+assert(
+  exContent.x === -100 - EXPORT_PADDING && exContent.width === 500 + EXPORT_PADDING * 2,
+  "экспорт: область «вся карта» с полем",
+);
+const exView = exportBounds(exMap, { mode: "view", view: { centerX: 0, centerY: 0, zoom: 1, w: 800, h: 600 } });
+assert(exView.x === -400 && exView.width === 800 && exView.height === 600, "экспорт: область «текущий вид»");
+// Разрешение: лимит большой стороны с предупреждением
+const exRes1 = exportResolution(exContent, 1);
+assert(exRes1.warning === null, "экспорт: малое разрешение без предупреждения");
+const exResBig = exportResolution({ x: 0, y: 0, width: 10000, height: 5000 }, 1);
+assert(exResBig.width <= MAX_EXPORT_SIDE_PX && exResBig.warning !== null, "экспорт: лимит 4096 px с предупреждением");
+// 61.2 Модель экспорта: playerOnly фильтрует туман и флаги
+const exModelFull = buildExportModel(exMap, pexp.legend, pexp.tokenStates ?? [], false);
+assert(exModelFull.markers.length === 1 && exModelFull.primitives.length === 1, "экспорт: полная модель содержит всё");
+pexp = setMarkerPlayerVisible(pexp, pexp.rootMapId, exLoc.entityId, false);
+const exModelPlayer = buildExportModel(pexp.maps[pexp.rootMapId], pexp.legend, pexp.tokenStates ?? [], true);
+assert(exModelPlayer.markers.length === 0, "экспорт: playerOnly исключает маркер с флагом «не показывать»");
+assert(exModelPlayer.underlay === undefined, "экспорт: подложка не входит в модель игрока");
+// 61.3 Линейка: «круглое» значение и пересчёт при зуме
+const sb1 = scaleBarValue(120, 1, 10, "м");
+assert([1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000].some((n) => sb1.label.startsWith(`${n} `)), "линейка: значение из ряда 1-2-5");
+assert(sb1.worldLength * 1 * 10 >= 110, "линейка: не короче целевой длины");
+const sbZoomedOut = scaleBarValue(120, 0.1, 10, "м");
+assert(sbZoomedOut.worldLength > sb1.worldLength, "линейка: меньший зум — бóльшая длина в мирах");
+const sbNoScale = scaleBarValue(120, 1, undefined);
+assert(sbNoScale.label.endsWith("ед"), "линейка: без масштаба — условные единицы");
+// Координаты StatusBar
+const coords1 = formatCoords({ x: 120, y: -40 }, { enabled: true, size: 40 }, 5, "м");
+assert(coords1.includes("3,-1 кл") && coords1.includes("600 · -200 м"), "координаты: мир + клетки + единицы масштаба");
+const coords2 = formatCoords({ x: 10, y: 20 }, undefined, undefined);
+assert(coords2.includes("x 10") && !coords2.includes("кл"), "координаты: без сетки — только мир");
+// 61.4 Мини-карта: трансформация туда-обратно и объединение областей
+const mmWorld = { x: -100, y: -50, width: 500, height: 350 };
+const mmT = minimapTransform(mmWorld, 180, 140);
+const mmA = { x: 50, y: 75 };
+const mmRound = miniToWorld(mmT, worldToMini(mmT, mmA));
+assert(Math.abs(mmRound.x - mmA.x) < 0.001 && Math.abs(mmRound.y - mmA.y) < 0.001, "мини-карта: мир→мини→мир без потерь");
+const mmRect = minimapWorldRect(mmWorld, { x: 1000, y: 0, width: 200, height: 200 });
+assert(mmRect.x === -100 && mmRect.x + mmRect.width === 1200, "мини-карта: объединение содержимого и вида");
+const mmEmpty = minimapWorldRect(null, null);
+assert(mmEmpty.width === 800 && mmEmpty.height === 600, "мини-карта: пустая карта — область по умолчанию");
 
 console.log(`\nВсе ${passed} проверок пройдены`);
