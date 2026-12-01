@@ -46,6 +46,13 @@ export default function HistoryPanel() {
         </div>
       )}
 
+      {history.entries.length === 0 && (
+        <div className="panel-empty">
+          Журнал пуст. Любое действие (рисование, генерация, перемещение) появится
+          здесь записью — по ней можно откатиться кликом или Ctrl+Z.
+        </div>
+      )}
+
       <ul className="history-list">
         <li
           className={`history-row${history.position === -1 ? " current" : ""}`}

@@ -64,7 +64,7 @@ export default function Inspector() {
 function MultiPrimitiveInspector() {
   const primitives = useSelectedPrimitives();
   const clearSelection = useAppStore((s) => s.clearSelection);
-  const deleteSelectedPrimitives = useAppStore((s) => s.deleteSelectedPrimitives);
+  const deleteSelectedPrimitives = useAppStore((s) => s.requestDeleteSelectedPrimitives);
   const moveSelectedPrimitives = useAppStore((s) => s.moveSelectedPrimitives);
   const lockedCount = primitives.filter((p) => p.locked).length;
 

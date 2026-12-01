@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAppStore, type Tool } from "../state/store";
 import ArchiveDialog from "./ArchiveDialog";
 import PrimitivesDialog from "./PrimitivesDialog";
@@ -7,22 +7,112 @@ import TokensDialog from "./TokensDialog";
 import ExportDialog from "./ExportDialog";
 import ConfirmDialog from "./ConfirmDialog";
 
+/** Нейтральные геометрические иконки инструментов (inline SVG, локальные). */
+const TOOL_ICONS: Record<Tool, JSX.Element> = {
+  select: (
+    <svg viewBox="0 0 20 20"><path d="M5 3 L15 9 L10.5 10.5 L12.5 15.5 L10.5 16.5 L8.5 11.5 L5 14 Z" fill="currentColor" /></svg>
+  ),
+  point: (
+    <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="4" fill="currentColor" /></svg>
+  ),
+  line: (
+    <svg viewBox="0 0 20 20"><path d="M4 16 L9 6 L16 12" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
+  ),
+  area: (
+    <svg viewBox="0 0 20 20"><path d="M4 14 L6 5 L15 6 L16 14 Z" stroke="currentColor" strokeWidth="2" fill="none" strokeLinejoin="round" /></svg>
+  ),
+  pen: (
+    <svg viewBox="0 0 20 20"><path d="M3 15 Q6 4 9 10 T15 8 T18 12" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" /></svg>
+  ),
+  label: (
+    <svg viewBox="0 0 20 20"><rect x="3" y="6" width="14" height="8" rx="2" stroke="currentColor" strokeWidth="2" fill="none" /><path d="M6 10 h8" stroke="currentColor" strokeWidth="2" /></svg>
+  ),
+  "add-location": (
+    <svg viewBox="0 0 20 20"><path d="M10 17 C6 12 4 10 4 7 a6 6 0 0 1 12 0 c0 3 -2 5 -6 10 Z" stroke="currentColor" strokeWidth="2" fill="none" /><circle cx="10" cy="7" r="2" fill="currentColor" /></svg>
+  ),
+  fog: (
+    <svg viewBox="0 0 20 20"><circle cx="9" cy="8" r="4" stroke="currentColor" strokeWidth="2" fill="none" /><path d="M3 15 h14 M5 18 h10" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
+  ),
+  ruler: (
+    <svg viewBox="0 0 20 20"><rect x="3" y="8" width="14" height="5" rx="1" stroke="currentColor" strokeWidth="2" fill="none" /><path d="M7 8 v3 M10 8 v3 M13 8 v3" stroke="currentColor" strokeWidth="1.5" /></svg>
+  ),
+  battle: (
+    <svg viewBox="0 0 20 20"><rect x="3" y="3" width="14" height="14" stroke="currentColor" strokeWidth="2" fill="none" /><path d="M10 3 v14 M3 10 h14" stroke="currentColor" strokeWidth="1" strokeDasharray="2 2" /></svg>
+  ),
+  delete: (
+    <svg viewBox="0 0 20 20"><path d="M5 5 L15 15 M15 5 L5 15" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" /></svg>
+  ),
+};
+
 const TOOLS: { id: Tool; label: string; title: string }[] = [
-  { id: "select", label: "Выбор", title: "Выбор и перемещение (V); рамка — мультивыделение; Shift+клик — добавить к выбору; Esc — снять выделение" },
+  { id: "select", label: "Выбор", title: "Выбор и перемещение (V); рамка — мультивыделение; Shift+клик — добавить к выбору" },
   { id: "point", label: "Точка", title: "Клик по холсту ставит точку (T)" },
   { id: "line", label: "Линия", title: "Клики ставят точки линии (L); Enter, двойной клик или Esc" },
   { id: "area", label: "Область", title: "Клики ставят вершины полигона (A); Enter, двойной клик, клик по первой вершине или Esc" },
   { id: "pen", label: "Перо", title: "Свободное рисование линии (P): зажмите и ведите; Esc — отменить" },
   { id: "label", label: "Подпись", title: "Клик по холсту открывает поле текста подписи (B)" },
   { id: "add-location", label: "Локация", title: "Клик по холсту создаёт маркер и дочернюю карту (M)" },
-  { id: "fog", label: "Туман", title: "Кисть тумана войны (F): раскрыть/скрыть области карты по категориям" },
+  { id: "fog", label: "Туман", title: "Кисть тумана войны (F): раскрыть/скрыть области по категориям" },
   { id: "ruler", label: "Рулетка", title: "Измерение расстояний (R): клики ставят точки, Esc — очистить. Видно только мастеру" },
-  { id: "battle", label: "Баттл", title: "Режимы поля боя (G): копировать регион или сгенерировать поле боя" },
+  { id: "battle", label: "Баттл", title: "Поле боя (G): копировать регион или сгенерировать" },
   { id: "delete", label: "Удаление", title: "Клик по объекту удаляет его" },
 ];
 
+/** Выпадающее меню тулбара: закрывается по клику вне и по Escape. */
+function Menu({
+  label,
+  items,
+}: {
+  label: string;
+  items: { label: string; title?: string; disabled?: boolean; onClick: () => void }[];
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div className="menu" ref={ref}>
+      <button className={open ? "active" : undefined} onClick={() => setOpen(!open)}>
+        {label} ▾
+      </button>
+      {open && (
+        <div className="menu-dropdown" role="menu">
+          {items.map((item, i) => (
+            <button
+              key={i}
+              role="menuitem"
+              disabled={item.disabled}
+              title={item.title}
+              onClick={() => {
+                setOpen(false);
+                item.onClick();
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Toolbar() {
-  const projectTitle = useAppStore((s) => s.project.title);
   const canUndo = useAppStore((s) => s.history.position >= 0);
   const canRedo = useAppStore(
     (s) => s.history.position < s.history.entries.length - 1,
@@ -33,7 +123,6 @@ export default function Toolbar() {
     (s) => s.project.maps[s.activeMapId]?.primitives.length ?? 0,
   );
   const canPaste = useAppStore((s) => s.clipboard !== null);
-  const historyPanelOpen = useAppStore((s) => s.historyPanelOpen);
   const tool = useAppStore((s) => s.tool);
   const [confirmNew, setConfirmNew] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
@@ -47,19 +136,24 @@ export default function Toolbar() {
   return (
     <div className="toolbar">
       <div className="toolbar-row">
-        <button
-          onClick={() => {
-            const s = useAppStore.getState();
-            if (s.projectPath || s.history.entries.length > 0) setConfirmNew(true);
-            else s.newProject();
-          }}
-        >
-          Новый проект
-        </button>
-        <button onClick={() => void store.openProject()}>Открыть…</button>
-        <button onClick={() => void store.saveProject()}>Сохранить</button>
-        <button onClick={() => void store.saveProjectAs()}>Сохранить как…</button>
-
+        <Menu
+          label="Проект"
+          items={[
+            {
+              label: "Новый проект",
+              onClick: () => {
+                const s = useAppStore.getState();
+                if (s.projectPath || s.history.entries.length > 0) setConfirmNew(true);
+                else s.newProject();
+              },
+            },
+            { label: "Открыть…", onClick: () => void store.openProject() },
+            { label: "Сохранить", onClick: () => void store.saveProject() },
+            { label: "Сохранить как…", onClick: () => void store.saveProjectAs() },
+            { label: "Экспорт PNG…", onClick: () => setExportOpen(true) },
+            { label: canPaste ? "Вставить (Ctrl+V)" : "Вставить", disabled: !canPaste, onClick: () => store.pastePrimitive() },
+          ]}
+        />
         <div className="sep" />
         <button disabled={!canUndo} onClick={() => store.undoChange()} title="Отменить (Ctrl+Z)">
           ↶ Отмена
@@ -67,73 +161,44 @@ export default function Toolbar() {
         <button disabled={!canRedo} onClick={() => store.redoChange()} title="Повторить (Ctrl+Y)">
           ↷ Повтор
         </button>
-        <button
-          onClick={() => setArchiveOpen(true)}
-          disabled={archiveCount === 0}
-          title="Архив удалённых маркеров: просмотр и восстановление"
-        >
-          Архив ({archiveCount})
-        </button>
-        <button
-          onClick={() => setPrimitivesOpen(true)}
-          disabled={primitiveCount === 0}
-          title="Список примитивов активной карты: выбор и видимость"
-        >
-          Примитивы ({primitiveCount})
-        </button>
-        <button
-          onClick={() => store.pastePrimitive()}
-          disabled={!canPaste}
-          title="Вставить копию примитива (Ctrl+V)"
-        >
-          Вставить
-        </button>
-        <button onClick={() => setExportOpen(true)} title="Экспорт текущей карты в PNG (печать, шеринг, документация)">
-          Экспорт
-        </button>
-        <button
-          className={historyPanelOpen ? "active" : undefined}
-          onClick={() => store.toggleHistoryPanel()}
-          title="Журнал изменений проекта"
-        >
+        <div className="sep" />
+        <Menu
+          label="Библиотека"
+          items={[
+            { label: `Архив удалённых маркеров (${archiveCount})`, disabled: archiveCount === 0, onClick: () => setArchiveOpen(true) },
+            { label: `Список примитивов карты (${primitiveCount})`, disabled: primitiveCount === 0, onClick: () => setPrimitivesOpen(true) },
+            { label: "Профили сеттинга…", onClick: () => setProfilesOpen(true) },
+            { label: "База токенов…", onClick: () => setTokensOpen(true) },
+          ]}
+        />
+        <button onClick={() => store.toggleHistoryPanel()} title="Журнал изменений проекта (Ctrl+Z — переход к записи)">
           История
         </button>
-        <button onClick={() => setProfilesOpen(true)} title="Библиотека и редактор профилей сеттинга">
-          Профили
-        </button>
-        <button onClick={() => setTokensOpen(true)} title="База токенов и процедурный композитор (итерация 10)">
-          Токены
-        </button>
+        <div className="sep" />
         <button
           className={playerWindowOpen ? "active" : undefined}
           onClick={() => void store.togglePlayerWindow()}
-          title="Открыть/закрыть окно игрока (только просмотр раскрытого)"
+          title="Открыть/скрыть окно игрока (только просмотр раскрытого)"
         >
           Окно игрока
         </button>
-
-        <input
-          className="project-title"
-          type="text"
-          defaultValue={projectTitle}
-          key={projectTitle}
-          title="Название проекта"
-          onBlur={(e) => store.renameProjectTitle(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-          }}
-        />
+        {playerWindowOpen && (
+          <span className="broadcast-indicator" title="Трансляция в окно игрока активна">
+            ● трансляция
+          </span>
+        )}
       </div>
 
       <div className="toolbar-row">
         {TOOLS.map((t) => (
           <button
             key={t.id}
-            className={tool === t.id ? "active" : undefined}
+            className={`tool-btn${tool === t.id ? " active" : ""}`}
             title={t.title}
             onClick={() => store.setTool(t.id)}
           >
-            {t.label}
+            <span className="tool-icon">{TOOL_ICONS[t.id]}</span>
+            <span>{t.label}</span>
           </button>
         ))}
       </div>

@@ -4,12 +4,9 @@ import { countRegionContents } from "./core/project";
 import { battleSizeWarning } from "./core/generation/battleDetail";
 import Toolbar from "./components/Toolbar";
 import Breadcrumbs from "./components/Breadcrumbs";
-import TreePanel from "./components/TreePanel";
-import LegendPanel from "./components/LegendPanel";
+import LeftColumn from "./components/LeftColumn";
 import CanvasView from "./components/CanvasView";
-import HistoryPanel from "./components/HistoryPanel";
-import Inspector from "./components/Inspector";
-import GenerationPanel from "./components/GenerationPanel";
+import RightColumn from "./components/RightColumn";
 import StatusBar from "./components/StatusBar";
 import ConfirmDialog from "./components/ConfirmDialog";
 
@@ -220,7 +217,7 @@ export default function App() {
         const s = useAppStore.getState();
         if (s.selectedPrimitiveIds.length > 0) {
           e.preventDefault();
-          s.deleteSelectedPrimitives();
+          s.requestDeleteSelectedPrimitives();
           return;
         }
         if (s.selectedTokenId) {
@@ -245,16 +242,13 @@ export default function App() {
         <Breadcrumbs />
       </header>
       <div className="app-body">
-        <div className="left-column">
-          <TreePanel />
-          <LegendPanel />
-        </div>
+        <LeftColumn />
         <CanvasView />
-        <HistoryPanel />
-        <Inspector />
-        <GenerationPanel />
+        <RightColumn />
       </div>
       <StatusBar />
+      <Toasts />
+      <GroupDeleteDialog />
       <ConfirmDialog
         open={branchConfirm !== null}
         title="Перезаписать отменённые действия?"
@@ -309,4 +303,43 @@ function plural(n: number): string {
   if (mod10 === 1 && mod100 !== 11) return "действие";
   if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return "действия";
   return "действий";
+}
+
+/* ---------- Тосты и подтверждения (итерация 15.5/15.4) ---------- */
+
+function Toasts() {
+  const toasts = useAppStore((s) => s.toasts);
+  if (toasts.length === 0) return null;
+  return (
+    <div className="toasts">
+      {toasts.map((t) => (
+        <div key={t.id} className="toast">
+          {t.text}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Одно подтверждение на удаление группы выделенных примитивов. */
+function GroupDeleteDialog() {
+  const confirm = useAppStore((s) => s.confirmGroupDelete);
+  const cancel = useAppStore((s) => s.cancelGroupDelete);
+  const confirmNow = useAppStore((s) => s.confirmGroupDeleteNow);
+  if (!confirm) return null;
+  return (
+    <ConfirmDialog
+      open
+      title={`Удалить выбранные объекты (${confirm.count})?`}
+      message={
+        confirm.locked > 0
+          ? `Будет удалено примитивов: ${confirm.count - confirm.locked}. Заблокированные (${confirm.locked}) будут пропущены. Отмена — Ctrl+Z.`
+          : `Будет удалено примитивов: ${confirm.count}. Отмена — Ctrl+Z.`
+      }
+      confirmLabel="Удалить"
+      danger
+      onConfirm={confirmNow}
+      onCancel={cancel}
+    />
+  );
 }

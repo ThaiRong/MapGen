@@ -7,6 +7,7 @@ import {
   hexCorners,
   hexMetrics,
   pathLength,
+  snapPointToGrid,
 } from "../core/grid";
 import { drawIcon } from "../core/icons";
 import { type TokenEntity } from "../core/tokens";
@@ -27,6 +28,7 @@ import type { MapView, Primitive, Vec2 } from "../core/types";
 import { useAppStore } from "../state/store";
 import FogControls from "./FogControls";
 import BattleControls from "./BattleControls";
+import ContextBar from "./ContextBar";
 
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 20;
@@ -1094,6 +1096,36 @@ export default function CanvasView() {
       }
     }
 
+    // Подсветка снапа (итерация 15.4): «магнит» на целевой клетке при
+    // перемещении объектов с включённой привязкой к сетке.
+    if (drag && map.grid?.enabled && map.grid.snap) {
+      let target: Vec2 | null = null;
+      if (
+        drag.mode === "marker" ||
+        drag.mode === "token" ||
+        drag.mode === "primitive" ||
+        drag.mode === "vertex"
+      ) {
+        target = snapPointToGrid(map.grid, { x: drag.liveX, y: drag.liveY });
+      }
+      if (target) {
+        const s = toS(target);
+        ctx.save();
+        ctx.strokeStyle = "#7fc46b";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, 9, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(s.x - 13, s.y);
+        ctx.lineTo(s.x + 13, s.y);
+        ctx.moveTo(s.x, s.y - 13);
+        ctx.lineTo(s.x, s.y + 13);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
     // --- Масштабная линейка (итерация 14.3): «круглое» значение, пересчёт при зуме ---
     if (map) {
       const sb = scaleBarValue(
@@ -1893,6 +1925,7 @@ export default function CanvasView() {
     <div ref={wrapRef} className={wrapperClass}>
       <canvas ref={canvasRef} />
       {labelDraft && <LabelDraftInput x={labelDraft.x} y={labelDraft.y} worldToScreen={worldToScreen} />}
+      <ContextBar />
       {tool === "fog" && <FogControls />}
       {tool === "battle" && <BattleControls />}
     </div>

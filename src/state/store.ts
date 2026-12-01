@@ -209,12 +209,97 @@ const storage = createStorage();
 
 const MODEL_SETTINGS_KEY = "mapgen-model-settings";
 const MINIMAP_KEY = "mapgen-minimap-visible";
+const UI_STATE_KEY = "mapgen-ui-state-v1";
+
+interface UiState {
+  rightWidth: number;
+  rightCollapsed: boolean;
+  rightTab: "inspector" | "generation" | "history";
+  leftTreeFraction: number;
+  leftTreeCollapsed: boolean;
+  leftLegendCollapsed: boolean;
+  uiScale: 100 | 125 | 150;
+}
+
+const DEFAULT_UI_STATE: UiState = {
+  rightWidth: 340,
+  rightCollapsed: false,
+  rightTab: "inspector",
+  leftTreeFraction: 0.55,
+  leftTreeCollapsed: false,
+  leftLegendCollapsed: false,
+  uiScale: 100,
+};
+
+function loadUiState(): UiState {
+  try {
+    const raw = localStorage.getItem(UI_STATE_KEY);
+    if (!raw) return { ...DEFAULT_UI_STATE };
+    const parsed = JSON.parse(raw) as Partial<UiState>;
+    return {
+      rightWidth:
+        typeof parsed.rightWidth === "number" && parsed.rightWidth >= 260 && parsed.rightWidth <= 560
+          ? parsed.rightWidth
+          : DEFAULT_UI_STATE.rightWidth,
+      rightCollapsed: parsed.rightCollapsed === true,
+      rightTab:
+        parsed.rightTab === "generation" || parsed.rightTab === "history" ? parsed.rightTab : "inspector",
+      leftTreeFraction:
+        typeof parsed.leftTreeFraction === "number" && parsed.leftTreeFraction >= 0.2 && parsed.leftTreeFraction <= 0.8
+          ? parsed.leftTreeFraction
+          : DEFAULT_UI_STATE.leftTreeFraction,
+      leftTreeCollapsed: parsed.leftTreeCollapsed === true,
+      leftLegendCollapsed: parsed.leftLegendCollapsed === true,
+      uiScale: parsed.uiScale === 125 || parsed.uiScale === 150 ? parsed.uiScale : 100,
+    };
+  } catch {
+    return { ...DEFAULT_UI_STATE };
+  }
+}
+
+function applyUiScaleToDom(scale: number): void {
+  try {
+    document.documentElement.style.fontSize = `${(16 * scale) / 100}px`;
+  } catch {
+    // Не браузер — пропускаем.
+  }
+}
 
 function loadMinimapVisible(): boolean {
   try {
     return localStorage.getItem(MINIMAP_KEY) !== "0";
   } catch {
     return true;
+  }
+}
+
+let toastSeq = 0;
+
+/** Сохранение раскладки UI (итерация 15) — отдельно от истории проекта. */
+function persistUi(s: {
+  rightWidth: number;
+  rightCollapsed: boolean;
+  rightTab: string;
+  leftTreeFraction: number;
+  leftTreeCollapsed: boolean;
+  leftLegendCollapsed: boolean;
+  uiScale: number;
+}): void {
+  try {
+    localStorage.setItem(
+      UI_STATE_KEY,
+      JSON.stringify({
+        rightWidth: s.rightWidth,
+        rightCollapsed: s.rightCollapsed,
+        rightTab: s.rightTab,
+        leftTreeFraction: s.leftTreeFraction,
+        leftTreeCollapsed: s.leftTreeCollapsed,
+        leftLegendCollapsed: s.leftLegendCollapsed,
+        uiScale: s.uiScale,
+      }),
+    );
+  } catch {
+    // localStorage недоступен — раскладка живёт в сессии.
   }
 }
 
@@ -507,6 +592,30 @@ export interface AppState {
   cameraRequest: { kind: "fit" | "zoom100"; seq: number } | null;
   requestCameraFit: () => void;
   requestCameraZoom100: () => void;
+
+  /* Раскладка UI (итерация 15): localStorage, не история проекта. */
+  rightTab: "inspector" | "generation" | "history";
+  setRightTab: (tab: "inspector" | "generation" | "history") => void;
+  rightWidth: number;
+  setRightWidth: (w: number) => void;
+  rightCollapsed: boolean;
+  toggleRightColumn: () => void;
+  leftTreeFraction: number;
+  setLeftTreeFraction: (f: number) => void;
+  leftTreeCollapsed: boolean;
+  toggleLeftTree: () => void;
+  leftLegendCollapsed: boolean;
+  toggleLeftLegend: () => void;
+  uiScale: 100 | 125 | 150;
+  setUiScale: (scale: 100 | 125 | 150) => void;
+  /** Тосты с результатами обратимых операций. */
+  toasts: { id: number; text: string }[];
+  pushToast: (text: string) => void;
+  /** Одно подтверждение на удаление группы примитивов (число — в тексте). */
+  confirmGroupDelete: { count: number; locked: number } | null;
+  requestDeleteSelectedPrimitives: () => void;
+  cancelGroupDelete: () => void;
+  confirmGroupDeleteNow: () => void;
   createTokenState: (state: TokenStateDef) => void;
   changeTokenState: (stateId: string, patch: Partial<Omit<TokenStateDef, "id">>) => void;
   removeTokenState: (stateId: string) => void;
@@ -762,7 +871,11 @@ export const useAppStore = create<AppState>()((set, get) => {
     setViewZoom: (zoom) => {
       if (get().viewZoom !== zoom) set({ viewZoom: zoom });
     },
-    toggleHistoryPanel: () => set({ historyPanelOpen: !get().historyPanelOpen }),
+    toggleHistoryPanel: () => {
+      // Кнопка «История» ведёт на вкладку «История» правой колонки (15.2).
+      set({ rightTab: "history", rightCollapsed: false });
+      persistUi(get());
+    },
 
     setTool: (tool) => {
       set({ tool, labelDraft: null });
@@ -1018,6 +1131,85 @@ export const useAppStore = create<AppState>()((set, get) => {
     requestCameraZoom100: () =>
       set((s) => ({ cameraRequest: { kind: "zoom100", seq: (s.cameraRequest?.seq ?? 0) + 1 } })),
 
+    /* ---- Раскладка UI (итерация 15) ---- */
+
+    ...(() => {
+      const initial = loadUiState();
+      applyUiScaleToDom(initial.uiScale);
+      return {
+        rightTab: initial.rightTab,
+        rightWidth: initial.rightWidth,
+        rightCollapsed: initial.rightCollapsed,
+        leftTreeFraction: initial.leftTreeFraction,
+        leftTreeCollapsed: initial.leftTreeCollapsed,
+        leftLegendCollapsed: initial.leftLegendCollapsed,
+        uiScale: initial.uiScale,
+      };
+    })(),
+
+    setRightTab: (tab) => {
+      set({ rightTab: tab, rightCollapsed: false });
+      persistUi(get());
+    },
+    setRightWidth: (w) => {
+      const clamped = Math.max(260, Math.min(560, Math.round(w)));
+      set({ rightWidth: clamped });
+      persistUi(get());
+    },
+    toggleRightColumn: () => {
+      set({ rightCollapsed: !get().rightCollapsed });
+      persistUi(get());
+    },
+    setLeftTreeFraction: (f) => {
+      const clamped = Math.max(0.2, Math.min(0.8, f));
+      set({ leftTreeFraction: clamped });
+      persistUi(get());
+    },
+    toggleLeftTree: () => {
+      set({ leftTreeCollapsed: !get().leftTreeCollapsed });
+      persistUi(get());
+    },
+    toggleLeftLegend: () => {
+      set({ leftLegendCollapsed: !get().leftLegendCollapsed });
+      persistUi(get());
+    },
+    setUiScale: (scale) => {
+      set({ uiScale: scale });
+      applyUiScaleToDom(scale);
+      persistUi(get());
+    },
+
+    toasts: [],
+    pushToast: (text) => {
+      toastSeq += 1;
+      const id = toastSeq;
+      set({ toasts: [...get().toasts, { id, text }] });
+      setTimeout(() => {
+        set({ toasts: get().toasts.filter((t) => t.id !== id) });
+      }, 5000);
+    },
+
+    confirmGroupDelete: null,
+    requestDeleteSelectedPrimitives: () => {
+      const { project, activeMapId, selectedPrimitiveIds } = get();
+      const map = project.maps[activeMapId];
+      if (!map || selectedPrimitiveIds.length === 0) return;
+      let locked = 0;
+      for (const id of selectedPrimitiveIds) {
+        if (map.primitives.find((x) => x.id === id)?.locked) locked += 1;
+      }
+      if (selectedPrimitiveIds.length - locked <= 0) {
+        set({ status: "Выбранные примитивы заблокированы: разблокируйте перед удалением" });
+        return;
+      }
+      set({ confirmGroupDelete: { count: selectedPrimitiveIds.length, locked } });
+    },
+    cancelGroupDelete: () => set({ confirmGroupDelete: null }),
+    confirmGroupDeleteNow: () => {
+      set({ confirmGroupDelete: null });
+      get().deleteSelectedPrimitives();
+    },
+
     /* ---- Подложка и векторизация (итерация 11) ---- */
 
     underlayVersion: 0,
@@ -1095,6 +1287,7 @@ export const useAppStore = create<AppState>()((set, get) => {
           },
           `Контуров создано: ${primitives.length}. Это обычные линии — их можно править`,
         );
+        get().pushToast(`Векторизация: ${primitives.length} линий`);
       } catch (e) {
         set({ status: e instanceof Error ? e.message : "Векторизация не удалась" });
       }
@@ -1125,7 +1318,10 @@ export const useAppStore = create<AppState>()((set, get) => {
 
     selectedTokenId: null,
     selectToken: (id) =>
-      set({ selectedTokenId: id, ...(id ? { selectedEntityId: null, selectedPrimitiveIds: [] } : null) }),
+      set({
+        selectedTokenId: id,
+        ...(id ? { selectedEntityId: null, selectedPrimitiveIds: [], rightTab: "inspector", rightCollapsed: false } : null),
+      }),
 
     tokenPlacement: null,
     startTokenPlacement: (spec) =>
@@ -1387,11 +1583,11 @@ export const useAppStore = create<AppState>()((set, get) => {
         }
         const base64 = rendered.dataUrl.replace(/^data:image\/png;base64,/, "");
         await invoke("save_png", { path: target, base64 });
-        set({
-          status:
-            `Экспортировано: ${rendered.width}×${rendered.height} px` +
-            (res.warning ? `. ${res.warning}` : ""),
-        });
+        const doneText =
+          `Экспортировано: ${rendered.width}×${rendered.height} px` +
+          (res.warning ? `. ${res.warning}` : "");
+        set({ status: doneText });
+        get().pushToast(doneText);
       } catch (e) {
         set({ status: e instanceof Error ? e.message : "Экспорт не удался" });
       }
@@ -1474,13 +1670,25 @@ export const useAppStore = create<AppState>()((set, get) => {
     },
 
     selectEntity: (id) =>
-      set({ selectedEntityId: id, selectedPrimitiveIds: [], ...(id ? { selectedTokenId: null } : null) }),
+      set({
+        selectedEntityId: id,
+        selectedPrimitiveIds: [],
+        ...(id ? { selectedTokenId: null, rightTab: "inspector", rightCollapsed: false } : null),
+      }),
 
     selectPrimitive: (id) =>
-      set({ selectedPrimitiveIds: id ? [id] : [], selectedEntityId: null, ...(id ? { selectedTokenId: null } : null) }),
+      set({
+        selectedPrimitiveIds: id ? [id] : [],
+        selectedEntityId: null,
+        ...(id ? { selectedTokenId: null, rightTab: "inspector", rightCollapsed: false } : null),
+      }),
 
     selectPrimitives: (ids) =>
-      set({ selectedPrimitiveIds: ids, selectedEntityId: null, ...(ids.length > 0 ? { selectedTokenId: null } : null) }),
+      set({
+        selectedPrimitiveIds: ids,
+        selectedEntityId: null,
+        ...(ids.length > 0 ? { selectedTokenId: null, rightTab: "inspector", rightCollapsed: false } : null),
+      }),
 
     togglePrimitiveSelection: (id) => {
       const current = get().selectedPrimitiveIds;
@@ -1641,6 +1849,8 @@ export const useAppStore = create<AppState>()((set, get) => {
         generationMode: "structure",
         structureSeedPreset: seed,
         structureKindPreset: kind ?? null,
+        rightTab: "generation",
+        rightCollapsed: false,
         status: kind
           ? `Панель генерации локации открыта. Вид: «${kind.name}», зерно: ${seed}`
           : `Панель генерации локации открыта. Зерно выведено из родительской карты: ${seed}`,
@@ -2891,6 +3101,8 @@ export const useAppStore = create<AppState>()((set, get) => {
       set({
         project: step.project,
         history: step.history,
+        rightTab: "history",
+        rightCollapsed: false,
         ...sanitize(step.project, activeMapId, selectedEntityId, selectedPrimitiveIds, selectedTokenId),
         status: `Отменено. Текущая запись: ${positionDescription(step.history)}`,
       });
@@ -2907,6 +3119,8 @@ export const useAppStore = create<AppState>()((set, get) => {
       set({
         project: step.project,
         history: step.history,
+        rightTab: "history",
+        rightCollapsed: false,
         ...sanitize(step.project, activeMapId, selectedEntityId, selectedPrimitiveIds, selectedTokenId),
         status: `Повторено. Текущая запись: ${positionDescription(step.history)}`,
       });

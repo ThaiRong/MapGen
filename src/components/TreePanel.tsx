@@ -13,6 +13,8 @@ export default function TreePanel() {
   const project = useAppStore((s) => s.project);
   const tree = useMemo(() => buildTree(project), [project]);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+  const isEmpty =
+    tree.children.length === 0 && tree.map.primitives.length === 0 && tree.map.entities.length === 0;
 
   const confirmDelete = (map: MapNode) => {
     const total = getDescendantIds(project.maps, map.id).size - 1;
@@ -22,6 +24,12 @@ export default function TreePanel() {
   return (
     <div className="tree-panel">
       <TreeItem node={tree} depth={0} onDelete={confirmDelete} />
+      {isEmpty && (
+        <div className="panel-empty">
+          Дерево пусто. Создайте первую локацию инструментом «Локация» (M) — клик по
+          холсту поставит маркер и дочернюю карту.
+        </div>
+      )}
       <ConfirmDialog
         open={pendingDelete !== null}
         title={`Удалить карту «${pendingDelete?.map.name ?? ""}»?`}
@@ -41,6 +49,15 @@ export default function TreePanel() {
         onCancel={() => setPendingDelete(null)}
       />
     </div>
+  );
+}
+
+/** Есть ли на карте объекты, скрытые от игроков (итерация 15.3). */
+function hasHiddenFromPlayer(map: MapNode): boolean {
+  return (
+    map.entities.some((e) => e.playerVisible === false) ||
+    map.primitives.some((p) => p.playerVisible === false) ||
+    (map.tokens ?? []).some((t) => t.playerVisible === false)
   );
 }
 
@@ -94,9 +111,24 @@ function TreeItem({
             }}
           />
         ) : (
-          <span className="name" title={map.name}>
-            {map.name}
-          </span>
+          <>
+            {/* Иконка типа карты (итерация 15.3): корень / обычная / поле боя. */}
+            <span
+              className="tree-kind"
+              title={map.battle ? "Поле боя" : isRoot ? "Корневая карта" : "Карта локации"}
+            >
+              {map.battle ? "⊞" : isRoot ? "■" : "▢"}
+            </span>
+            <span className="name" title={map.name}>
+              {map.name}
+            </span>
+            {/* Бейдж: есть объекты, скрытые от игроков. */}
+            {hasHiddenFromPlayer(map) && (
+              <span className="tree-hidden-badge" title="На этой карте есть объекты, скрытые от игроков">
+                ●
+              </span>
+            )}
+          </>
         )}
         {!editing && (
           <>
