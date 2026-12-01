@@ -14,7 +14,6 @@ function formatTime(timestamp: string): string {
  * восстановление прямо из записи.
  */
 export default function HistoryPanel() {
-  const open = useAppStore((s) => s.historyPanelOpen);
   const history = useAppStore((s) => s.history);
   const maps = useAppStore((s) => s.project.maps);
   const jumpToHistory = useAppStore((s) => s.jumpToHistory);
@@ -22,8 +21,6 @@ export default function HistoryPanel() {
   const redoChange = useAppStore((s) => s.redoChange);
   const restoreFromHistory = useAppStore((s) => s.restoreMarkerFromHistory);
   const restorePrimitiveFromHistory = useAppStore((s) => s.restorePrimitiveFromHistory);
-
-  if (!open) return null;
 
   const undoAvailable = canUndo(history);
   const redoAvailable = canRedo(history);

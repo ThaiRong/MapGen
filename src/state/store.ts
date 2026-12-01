@@ -16,6 +16,7 @@ import {
   clearMarkerArchive,
   convertRegionToBattleMap,
   countRegionContents,
+  deleteAreaContents,
   createAreaPrimitive,
   createBattleFieldMap,
   regenerateBattleField,
@@ -475,7 +476,6 @@ export interface AppState {
   selectedTypeId: string | null;
   history: ProjectHistory;
   /** Панель журнала изменений (1.5.2). */
-  historyPanelOpen: boolean;
   /** Открытый диалог подтверждения перезаписи отменённой ветви. */
   branchConfirm: { futureCount: number } | null;
   /** Действие, ожидающее подтверждения перезаписи ветви истории. */
@@ -487,7 +487,6 @@ export interface AppState {
   setStatus: (status: string) => void;
   setCursor: (cursor: { x: number; y: number } | null) => void;
   setViewZoom: (zoom: number) => void;
-  toggleHistoryPanel: () => void;
   setTool: (tool: Tool) => void;
   selectEntity: (id: EntityId | null) => void;
   selectPrimitive: (id: EntityId | null) => void;
@@ -632,6 +631,11 @@ export interface AppState {
   requestDeleteSelectedPrimitives: () => void;
   cancelGroupDelete: () => void;
   confirmGroupDeleteNow: () => void;
+  /** Удаление по области (фикс F2): рамка инструмента «Удаление». */
+  areaDeleteDraft: import("../core/project").AreaSelection | null;
+  requestAreaDelete: (selection: import("../core/project").AreaSelection) => void;
+  cancelAreaDelete: () => void;
+  confirmAreaDeleteNow: () => void;
   createTokenState: (state: TokenStateDef) => void;
   changeTokenState: (stateId: string, patch: Partial<Omit<TokenStateDef, "id">>) => void;
   removeTokenState: (stateId: string) => void;
@@ -875,7 +879,6 @@ export const useAppStore = create<AppState>()((set, get) => {
     labelDraft: null,
     selectedTypeId: null,
     history: initialHistory,
-    historyPanelOpen: false,
     branchConfirm: null,
     pendingMutation: null,
     status: "Готов к работе",
@@ -886,11 +889,6 @@ export const useAppStore = create<AppState>()((set, get) => {
     setCursor: (cursor) => set({ cursor }),
     setViewZoom: (zoom) => {
       if (get().viewZoom !== zoom) set({ viewZoom: zoom });
-    },
-    toggleHistoryPanel: () => {
-      // Кнопка «История» ведёт на вкладку «История» правой колонки (15.2).
-      set({ rightTab: "history", rightCollapsed: false });
-      persistUi(get());
     },
 
     setTool: (tool) => {
@@ -1224,6 +1222,44 @@ export const useAppStore = create<AppState>()((set, get) => {
     confirmGroupDeleteNow: () => {
       set({ confirmGroupDelete: null });
       get().deleteSelectedPrimitives();
+    },
+
+    areaDeleteDraft: null,
+    requestAreaDelete: (selection) => {
+      const total =
+        selection.primitiveIds.length + selection.markerIds.length + selection.tokenIds.length;
+      if (total === 0) {
+        set({
+          status:
+            selection.lockedSkipped > 0
+              ? `В рамке только заблокированные объекты (${selection.lockedSkipped}) — они не удаляются`
+              : "В рамке нет объектов",
+        });
+        return;
+      }
+      set({ areaDeleteDraft: selection });
+    },
+    cancelAreaDelete: () => set({ areaDeleteDraft: null }),
+    confirmAreaDeleteNow: () => {
+      const { project, activeMapId, areaDeleteDraft } = get();
+      if (!areaDeleteDraft) return;
+      set({ areaDeleteDraft: null });
+      try {
+        const result = deleteAreaContents(project, activeMapId, areaDeleteDraft);
+        withBranchGuard(() => {
+          applyNow(
+            result.project,
+            {
+              operationType: "area.deleted",
+              description: `Удалено по области: примитивов ${areaDeleteDraft.primitiveIds.length}, маркеров ${areaDeleteDraft.markerIds.length}, токенов ${areaDeleteDraft.tokenIds.length}`,
+              mapId: activeMapId,
+            },
+            `Удалено по области. Маркеров в архиве: ${result.archivedMarkers}. Отмена — Ctrl+Z`,
+          );
+        });
+      } catch (e) {
+        set({ status: e instanceof Error ? e.message : "Не удалось удалить область" });
+      }
     },
 
     /* ---- Подложка и векторизация (итерация 11) ---- */

@@ -2751,3 +2751,92 @@ export function validateProject(raw: unknown): Project {
 
   return raw as unknown as Project;
 }
+
+/* ---------- Удаление по области (фикс F2) ---------- */
+
+export interface AreaSelection {
+  primitiveIds: EntityId[];
+  markerIds: EntityId[];
+  tokenIds: EntityId[];
+  /** Заблокированные объекты в рамке — пропускаются, считаем их. */
+  lockedSkipped: number;
+}
+
+/**
+ * Что попадает в рамку удаления. Правило попадания: точка/подпись —
+ * координата внутри; линия/область — любая вершина внутри ИЛИ bbox
+ * пересекает рамку; маркер/токен — центр внутри. Locked не входят.
+ */
+export function selectAreaContents(map: MapNode, rect: Rect): AreaSelection {
+  const inside = (p: Vec2) =>
+    p.x >= rect.x && p.x <= rect.x + rect.width && p.y >= rect.y && p.y <= rect.y + rect.height;
+  const out: AreaSelection = { primitiveIds: [], markerIds: [], tokenIds: [], lockedSkipped: 0 };
+  for (const p of map.primitives) {
+    if (p.locked) {
+      const hit =
+        p.kind === "point" || p.kind === "label"
+          ? inside({ x: p.x, y: p.y })
+          : p.points.some(inside) || bboxOfPoints(p.points).maxX >= rect.x && bboxOfPoints(p.points).minX <= rect.x + rect.width && bboxOfPoints(p.points).maxY >= rect.y && bboxOfPoints(p.points).minY <= rect.y + rect.height;
+      if (hit) out.lockedSkipped += 1;
+      continue;
+    }
+    if (p.kind === "point" || p.kind === "label") {
+      if (inside({ x: p.x, y: p.y })) out.primitiveIds.push(p.id);
+    } else {
+      const box = bboxOfPoints(p.points);
+      const bboxHits =
+        box.maxX >= rect.x && box.minX <= rect.x + rect.width && box.maxY >= rect.y && box.minY <= rect.y + rect.height;
+      if (p.points.some(inside) || bboxHits) out.primitiveIds.push(p.id);
+    }
+  }
+  for (const e of map.entities) {
+    // У маркеров-локаций нет блокировки: попавший в рамку — в архив.
+    if (inside({ x: e.x, y: e.y })) {
+      out.markerIds.push(e.id);
+    }
+  }
+  for (const t of map.tokens ?? []) {
+    if (inside({ x: t.x, y: t.y })) {
+      if (t.locked) out.lockedSkipped += 1;
+      else out.tokenIds.push(t.id);
+    }
+  }
+  return out;
+}
+
+export interface DeleteAreaResult {
+  project: Project;
+  archivedMarkers: number;
+}
+
+/**
+ * Удаляет содержимое рамки одной транзакцией: примитивы и токены —
+ * безвозвратно (undo через журнал), маркеры — через архив итерации 1.5
+ * (дочерние карты не удаляются). Одна запись истории — на уровне store.
+ */
+export function deleteAreaContents(
+  project: Project,
+  mapId: MapId,
+  selection: AreaSelection,
+): DeleteAreaResult {
+  let next = deletePrimitives(project, mapId, selection.primitiveIds);
+  const map = next.maps[mapId];
+  if (!map) throw new Error("Карта не найдена");
+  if (selection.tokenIds.length > 0) {
+    const idSet = new Set(selection.tokenIds);
+    const ts = now();
+    next = touch({
+      ...next,
+      maps: {
+        ...next.maps,
+        [mapId]: { ...map, tokens: (map.tokens ?? []).filter((t) => !idSet.has(t.id)), updatedAt: ts },
+      },
+    });
+  }
+  let archived = 0;
+  for (const id of selection.markerIds) {
+    next = deleteMarker(next, mapId, id);
+    archived += 1;
+  }
+  return { project: next, archivedMarkers: archived };
+}

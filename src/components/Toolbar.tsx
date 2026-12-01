@@ -55,7 +55,7 @@ const TOOLS: { id: Tool; label: string; title: string }[] = [
   { id: "fog", label: "Туман", title: "Кисть тумана войны (F): раскрыть/скрыть области по категориям" },
   { id: "ruler", label: "Рулетка", title: "Измерение расстояний (R): клики ставят точки, Esc — очистить. Видно только мастеру" },
   { id: "battle", label: "Баттл", title: "Поле боя (G): копировать регион или сгенерировать" },
-  { id: "delete", label: "Удаление", title: "Клик по объекту удаляет его" },
+  { id: "delete", label: "Удаление", title: "Клик — удалить объект под курсором; рамка — удалить всё внутри (попадание: вершина или bbox примитива, центр маркера/токена)" },
 ];
 
 /** Выпадающее меню тулбара: закрывается по клику вне и по Escape. */
@@ -171,13 +171,7 @@ export default function Toolbar() {
             { label: "База токенов…", onClick: () => setTokensOpen(true) },
           ]}
         />
-        <button onClick={() => store.toggleHistoryPanel()} title="Журнал изменений проекта (Ctrl+Z — переход к записи)">
-          История
-        </button>
-        <div className="sep" />
-        <button
-          className={playerWindowOpen ? "active" : undefined}
-          onClick={() => void store.togglePlayerWindow()}
+        <button onClick={() => void store.togglePlayerWindow()}
           title="Открыть/скрыть окно игрока (только просмотр раскрытого)"
         >
           Окно игрока

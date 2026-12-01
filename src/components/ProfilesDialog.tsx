@@ -19,6 +19,7 @@ import type {
 import { readProfile } from "../storage/profiles";
 import { useAppStore } from "../state/store";
 import ConfirmDialog from "./ConfirmDialog";
+import ResizableModal from "./ResizableModal";
 
 const ARCHETYPES: { value: StructureArchetype; label: string }[] = [
   { value: "cellular", label: "Ячеистая" },
@@ -126,8 +127,13 @@ export default function ProfilesDialog({ open, onClose }: ProfilesDialogProps) {
   const appliedId = project.activeProfileId;
 
   return (
-    <div className="modal-overlay" onClick={requestClose}>
-      <div className="modal profile-modal" onClick={(e) => e.stopPropagation()}>
+    <ResizableModal
+      storageKey="profiles"
+      defaultSize={{ width: 980, height: 640 }}
+      minSize={{ width: 760, height: 480 }}
+      onClose={requestClose}
+      modalClassName="profile-modal"
+    >
         <div className="profile-layout">
           {/* ---- Библиотека ---- */}
           <div className="profile-list-pane">
@@ -280,7 +286,6 @@ export default function ProfilesDialog({ open, onClose }: ProfilesDialogProps) {
             )}
           </div>
         </div>
-      </div>
 
       <ConfirmDialog
         open={confirmDelete !== null}
@@ -330,7 +335,7 @@ export default function ProfilesDialog({ open, onClose }: ProfilesDialogProps) {
         }}
         onCancel={() => setConfirmApply(null)}
       />
-    </div>
+    </ResizableModal>
   );
 }
 

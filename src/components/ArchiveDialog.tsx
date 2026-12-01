@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useAppStore } from "../state/store";
 import ConfirmDialog from "./ConfirmDialog";
+import ResizableModal from "./ResizableModal";
 
 interface ArchiveDialogProps {
   open: boolean;
@@ -27,8 +28,13 @@ export default function ArchiveDialog({ open, onClose }: ArchiveDialogProps) {
   const deleteCandidate = archive.find((a) => a.entity.id === confirmDeleteId) ?? null;
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal modal-wide" onClick={(e) => e.stopPropagation()}>
+    <ResizableModal
+      storageKey="archive"
+      defaultSize={{ width: 760, height: 560 }}
+      minSize={{ width: 520, height: 400 }}
+      onClose={onClose}
+      modalClassName="modal-wide"
+    >
         <h3>Архив удалённых маркеров</h3>
         {archive.length === 0 ? (
           <p>
@@ -86,7 +92,6 @@ export default function ArchiveDialog({ open, onClose }: ArchiveDialogProps) {
           )}
           <button onClick={onClose}>Закрыть</button>
         </div>
-      </div>
 
       <ConfirmDialog
         open={deleteCandidate !== null}
@@ -112,6 +117,6 @@ export default function ArchiveDialog({ open, onClose }: ArchiveDialogProps) {
         }}
         onCancel={() => setConfirmClear(false)}
       />
-    </div>
+    </ResizableModal>
   );
 }

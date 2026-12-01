@@ -15,6 +15,7 @@ import { useAppStore } from "../state/store";
 import ConfirmDialog from "./ConfirmDialog";
 import TokenPreview from "./TokenPreview";
 import NeuralTokenBlock from "./NeuralTokenBlock";
+import ResizableModal from "./ResizableModal";
 
 function newSeed(): string {
   return `t-${Math.floor(Math.random() * 0xffffffff).toString(36)}-${Date.now().toString(36)}`;
@@ -156,8 +157,13 @@ export default function TokensDialog({ open, onClose }: { open: boolean; onClose
   if (!open) return null;
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal profile-modal" onClick={(e) => e.stopPropagation()}>
+    <ResizableModal
+      storageKey="tokens"
+      defaultSize={{ width: 900, height: 640 }}
+      minSize={{ width: 720, height: 520 }}
+      onClose={onClose}
+      modalClassName="profile-modal"
+    >
         <div className="profile-layout">
           <div className="profile-list-pane">
             <div className="profile-list-header">
@@ -280,8 +286,7 @@ export default function TokensDialog({ open, onClose }: { open: boolean; onClose
           }}
           onCancel={() => setConfirmDelete(false)}
         />
-      </div>
-    </div>
+    </ResizableModal>
   );
 }
 

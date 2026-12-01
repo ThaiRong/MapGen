@@ -249,6 +249,7 @@ export default function App() {
       <StatusBar />
       <Toasts />
       <GroupDeleteDialog />
+      <AreaDeleteDialog />
       <ConfirmDialog
         open={branchConfirm !== null}
         title="Перезаписать отменённые действия?"
@@ -339,6 +340,30 @@ function GroupDeleteDialog() {
       confirmLabel="Удалить"
       danger
       onConfirm={confirmNow}
+      onCancel={cancel}
+    />
+  );
+}
+
+/** Одно подтверждение удаления всего содержимого рамки (фикс F2). */
+function AreaDeleteDialog() {
+  const draft = useAppStore((s) => s.areaDeleteDraft);
+  const cancel = useAppStore((s) => s.cancelAreaDelete);
+  const confirm = useAppStore((s) => s.confirmAreaDeleteNow);
+  if (!draft) return null;
+  return (
+    <ConfirmDialog
+      open
+      title="Удалить всё внутри области?"
+      message={
+        `Будет удалено: примитивов ${draft.primitiveIds.length}, маркеров ${draft.markerIds.length}, ` +
+        `токенов ${draft.tokenIds.length}. ` +
+        (draft.lockedSkipped > 0 ? `Заблокированные (${draft.lockedSkipped}) будут пропущены. ` : "") +
+        "Маркеры перейдут в архив (восстановимы), их карты не удаляются. Отмена — Ctrl+Z."
+      }
+      confirmLabel="Удалить"
+      danger
+      onConfirm={confirm}
       onCancel={cancel}
     />
   );

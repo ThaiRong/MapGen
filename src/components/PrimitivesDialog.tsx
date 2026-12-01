@@ -1,6 +1,7 @@
 import { legendTypeById } from "../core/project";
 import type { Primitive } from "../core/types";
 import { useAppStore } from "../state/store";
+import ResizableModal from "./ResizableModal";
 
 const KIND_NAME: Record<Primitive["kind"], string> = {
   point: "Точка",
@@ -33,8 +34,13 @@ export default function PrimitivesDialog({ open, onClose }: PrimitivesDialogProp
   if (!open || !map) return null;
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal modal-wide" onClick={(e) => e.stopPropagation()}>
+    <ResizableModal
+      storageKey="primitives"
+      defaultSize={{ width: 760, height: 560 }}
+      minSize={{ width: 520, height: 400 }}
+      onClose={onClose}
+      modalClassName="modal-wide"
+    >
         <h3>Примитивы карты «{mapName}»</h3>
         {map.primitives.length === 0 ? (
           <p>На этой карте пока нет примитивов — нарисуйте их инструментами на панели сверху.</p>
@@ -83,7 +89,6 @@ export default function PrimitivesDialog({ open, onClose }: PrimitivesDialogProp
           )}
           <button onClick={onClose}>Закрыть</button>
         </div>
-      </div>
-    </div>
+    </ResizableModal>
   );
 }

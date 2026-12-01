@@ -63,6 +63,8 @@ import {
   splitTokenStack,
   stackTokens,
   updateMarkerLabel,
+  selectAreaContents,
+  deleteAreaContents,
   setMapView,
   setMapFog,
   setMarkerPlayerVisible,
@@ -2453,5 +2455,55 @@ assert(nnProj.tokens.length === 1 && nnProj.tokens[0].count === 3 && nnProj.toke
 pnn = setMapFog(pnn, pnn.rootMapId, { ...emptyFog(), objects: paintFogCircle(emptyFog().objects, 0, 0, 50, false) });
 nnProj = projectForPlayer(pnn.maps[pnn.rootMapId], pnn.tokenStates);
 assert(nnProj.tokens.length === 0 && !JSON.stringify(nnProj).includes("data:image"), "нейро-токены: туман скрывает образ, data URL не уходит игроку");
+
+// 63. Фикс F2: удаление по области
+let pdel = createProject("Удаление по области");
+const dlLineType = pdel.legend.find((t) => t.shape === "line")!.id;
+const dlAreaType = pdel.legend.find((t) => t.shape === "area")!.id;
+const dlPointType = pdel.legend.find((t) => t.shape === "point")!.id;
+// Линия полностью внутри; область — bbox пересекает рамку (вершин внутри нет); точка снаружи.
+const dlLine = createLinePrimitive(pdel.maps[pdel.rootMapId], dlLineType, [{ x: 10, y: 10 }, { x: 50, y: 50 }]);
+pdel = addPrimitive(pdel, pdel.rootMapId, dlLine);
+const dlArea = createAreaPrimitive(pdel.maps[pdel.rootMapId], dlAreaType, [
+  { x: 90, y: 90 },
+  { x: 110, y: 90 },
+  { x: 110, y: 110 },
+  { x: 90, y: 110 },
+]);
+pdel = addPrimitive(pdel, pdel.rootMapId, dlArea);
+const dlPoint = createPointPrimitive(pdel.maps[pdel.rootMapId], dlPointType, 500, 500);
+pdel = addPrimitive(pdel, pdel.rootMapId, dlPoint);
+const dlLocked = createLinePrimitive(pdel.maps[pdel.rootMapId], dlLineType, [{ x: 20, y: 40 }, { x: 60, y: 40 }]);
+pdel = addPrimitive(pdel, pdel.rootMapId, { ...dlLocked, locked: true });
+const dlLoc = addLocation(pdel, pdel.rootMapId, 30, 30);
+pdel = dlLoc.project;
+const dlTok = addToken(pdel, pdel.rootMapId, stSpec, 40, 40);
+pdel = dlTok.project;
+const dlRect = { x: 0, y: 0, width: 100, height: 100 };
+const dlSel = selectAreaContents(pdel.maps[pdel.rootMapId], dlRect);
+assert(dlSel.primitiveIds.includes(dlLine.id), "удаление-по-области: линия внутри рамки выбрана");
+assert(dlSel.primitiveIds.includes(dlArea.id), "удаление-по-области: область по пересечению bbox выбрана");
+assert(!dlSel.primitiveIds.includes(dlPoint.id), "удаление-по-области: точка снаружи не выбрана");
+assert(!dlSel.primitiveIds.includes(dlLocked.id) && dlSel.lockedSkipped === 1, "удаление-по-области: заблокированный пропущен и посчитан");
+assert(dlSel.markerIds.includes(dlLoc.entityId), "удаление-по-области: маркер по центру выбран");
+assert(dlSel.tokenIds.includes(dlTok.tokenId), "удаление-по-области: токен по центру выбран");
+// Одна операция: примитивы и токены удалены, маркер — в архиве, карта маркера цела
+const dlDeleted = deleteAreaContents(pdel, pdel.rootMapId, dlSel);
+const dlMapAfter = dlDeleted.project.maps[pdel.rootMapId];
+assert(dlMapAfter.primitives.length === 2 && dlMapAfter.entities.length === 0 && (dlMapAfter.tokens ?? []).length === 0, "удаление-по-области: содержимое удалено, locked остался");
+assert(dlDeleted.project.markerArchive.length === 1, "удаление-по-области: маркер ушёл в архив (1.5)");
+assert(dlDeleted.project.maps[dlLoc.mapId] !== undefined, "удаление-по-области: дочерняя карта маркера не удалена");
+// Одна запись истории + undo возвращает всё
+let hdel = createHistory(pdel);
+hdel = record(hdel, makeEntry({ operationType: "area.deleted", description: "Удалено по области", mapId: pdel.rootMapId }, dlDeleted.project));
+assert(hdel.entries.length === 1 && hdel.entries[0].operationType === "area.deleted", "удаление-по-области: одна запись истории");
+const delUndo = undo(hdel);
+assert(
+  delUndo !== null &&
+    delUndo.project.maps[pdel.rootMapId].primitives.length === 4 &&
+    delUndo.project.maps[pdel.rootMapId].entities.length === 1 &&
+    (delUndo.project.maps[pdel.rootMapId].tokens ?? []).length === 1,
+  "удаление-по-области: undo возвращает примитивов, маркеров и токенов целиком",
+);
 
 console.log(`\nВсе ${passed} проверок пройдены`);

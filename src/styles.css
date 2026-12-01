@@ -1755,3 +1755,57 @@ textarea:focus-visible,
   background: repeating-conic-gradient(#22242b 0% 25%, #1a1c22 0% 50%) 0 0 / 16px 16px;
   border-radius: 6px;
 }
+
+/* ---------- Изменяемые по размеру диалоги (фикс F3) ---------- */
+
+.resizable-modal {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.resizable-modal > *:not(.resize-grip):not(.resize-edge) {
+  min-height: 0;
+}
+
+.resize-grip {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 18px;
+  height: 18px;
+  cursor: nwse-resize;
+  background:
+    linear-gradient(135deg, transparent 50%, rgba(215, 217, 224, 0.55) 50%),
+    linear-gradient(135deg, transparent 60%, rgba(215, 217, 224, 0.35) 60%),
+    linear-gradient(135deg, transparent 70%, rgba(215, 217, 224, 0.2) 70%);
+  border-bottom-right-radius: 6px;
+  z-index: 5;
+}
+
+.resize-edge {
+  position: absolute;
+  z-index: 4;
+}
+
+.resize-edge-right {
+  right: -2px;
+  top: 0;
+  bottom: 0;
+  width: 5px;
+  cursor: ew-resize;
+}
+
+.resize-edge-bottom {
+  bottom: -2px;
+  left: 0;
+  right: 0;
+  height: 5px;
+  cursor: ns-resize;
+}
+
+.resize-grip:hover,
+.resize-edge:hover {
+  background-color: rgba(79, 140, 255, 0.25);
+}

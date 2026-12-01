@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import { legendTypeById, primitiveCenter } from "../core/project";
+import { legendTypeById, primitiveCenter, selectAreaContents } from "../core/project";
 import { FOG_TILE_SIZE, maskHidesTile, tileKey, tileOf } from "../core/fog";
 import {
   formatRulerLength,
@@ -97,7 +97,7 @@ type DragState =
       curY: number;
     }
   | {
-      mode: "genbounds" | "battlerect" | "battlegenrect";
+      mode: "genbounds" | "battlerect" | "battlegenrect" | "deleterect";
       pointerId: number;
       startX: number;
       startY: number;
@@ -931,8 +931,8 @@ export default function CanvasView() {
         ctx.restore();
       }
 
-      // Рамка мультивыделения / области генерации / региона баттл-сцены.
-      if (drag?.mode === "band" || drag?.mode === "genbounds" || drag?.mode === "battlerect" || drag?.mode === "battlegenrect") {
+      // Рамка мультивыделения / области генерации / региона баттл-сцены / удаления.
+      if (drag?.mode === "band" || drag?.mode === "genbounds" || drag?.mode === "battlerect" || drag?.mode === "battlegenrect" || drag?.mode === "deleterect") {
         const x = Math.min(drag.startX, drag.curX);
         const y = Math.min(drag.startY, drag.curY);
         const bw = Math.abs(drag.curX - drag.startX);
@@ -945,7 +945,9 @@ export default function CanvasView() {
               ? "#7fc46b"
               : drag.mode === "battlerect"
                 ? "#c46bd8"
-                : SELECTION_COLOR;
+                : drag.mode === "deleterect"
+                  ? "#e05c5c"
+                  : SELECTION_COLOR;
         ctx.fillStyle =
           drag.mode === "genbounds"
             ? "rgba(79, 140, 255, 0.08)"
@@ -953,7 +955,9 @@ export default function CanvasView() {
               ? "rgba(127, 196, 107, 0.08)"
               : drag.mode === "battlerect"
                 ? "rgba(196, 107, 216, 0.08)"
-                : "rgba(240, 161, 60, 0.08)";
+                : drag.mode === "deleterect"
+                  ? "rgba(224, 92, 92, 0.08)"
+                  : "rgba(240, 161, 60, 0.08)";
         ctx.lineWidth = 1;
         ctx.setLineDash([4, 4]);
         ctx.fillRect(x, y, bw, bh);
@@ -1412,14 +1416,17 @@ export default function CanvasView() {
           canvas.setPointerCapture(e.pointerId);
           return;
         case "delete": {
-          const hit = hitTest(world);
-          if (hit?.type === "marker") {
-            state.deleteMarkerAt(state.activeMapId, hit.entityId);
-          } else if (hit?.type === "primitive") {
-            state.deletePrimitiveById(state.activeMapId, hit.primitive.id);
-          } else {
-            state.clearSelection();
-          }
+          // Клик — удалить один объект; рамка — удалить всё внутри (F2):
+          // до отпускания рамка просто рисуется, решение — на pointerup.
+          dragRef.current = {
+            mode: "deleterect",
+            pointerId: e.pointerId,
+            startX: pos.x,
+            startY: pos.y,
+            curX: pos.x,
+            curY: pos.y,
+          };
+          canvas.setPointerCapture(e.pointerId);
           return;
         }
         case "ruler":
@@ -1677,7 +1684,7 @@ export default function CanvasView() {
         drag.liveY = world.y;
         drag.moved = true;
         draw();
-      } else if (drag.mode === "band" || drag.mode === "genbounds" || drag.mode === "battlerect" || drag.mode === "battlegenrect") {
+      } else if (drag.mode === "band" || drag.mode === "genbounds" || drag.mode === "battlerect" || drag.mode === "battlegenrect" || drag.mode === "deleterect") {
         drag.curX = pos.x;
         drag.curY = pos.y;
         draw();
@@ -1780,6 +1787,39 @@ export default function CanvasView() {
             width: Math.round(Math.abs(wb.x - wa.x)),
             height: Math.round(Math.abs(wb.y - wa.y)),
           });
+        }
+      }
+      if (drag.mode === "deleterect") {
+        const x1 = Math.min(drag.startX, pos.x);
+        const y1 = Math.min(drag.startY, pos.y);
+        const x2 = Math.max(drag.startX, pos.x);
+        const y2 = Math.max(drag.startY, pos.y);
+        if (x2 - x1 < 8 || y2 - y1 < 8) {
+          // Просто клик: прежнее поведение — удалить один объект под курсором.
+          const wa = screenToWorld(pos.x, pos.y);
+          const hit = hitTest(wa);
+          if (hit?.type === "marker") {
+            state.deleteMarkerAt(state.activeMapId, hit.entityId);
+          } else if (hit?.type === "primitive") {
+            state.deletePrimitiveById(state.activeMapId, hit.primitive.id);
+          } else if (hit?.type === "token") {
+            state.deleteTokenById(hit.token.id);
+          } else {
+            state.clearSelection();
+          }
+        } else {
+          const wa = screenToWorld(x1, y1);
+          const wb = screenToWorld(x2, y2);
+          const rect = {
+            x: Math.min(wa.x, wb.x),
+            y: Math.min(wa.y, wb.y),
+            width: Math.abs(wb.x - wa.x),
+            height: Math.abs(wb.y - wa.y),
+          };
+          const map = state.project.maps[state.activeMapId];
+          if (map) {
+            state.requestAreaDelete(selectAreaContents(map, rect));
+          }
         }
       }
       if (drag.mode === "band") {
@@ -1896,7 +1936,7 @@ export default function CanvasView() {
     };
   }, [draw, hitTest, screenToWorld, worldToScreen, rotationHandlePos, schedulePersistView, size]);
 
-  // Пробел для панорамирования.
+  // Пробел для панорамирования; Esc отменяет протягиваемую рамку (F2).
   useEffect(() => {
     const isTyping = () => {
       const el = document.activeElement as HTMLElement | null;
@@ -1906,6 +1946,10 @@ export default function CanvasView() {
       if (e.code === "Space" && !isTyping()) {
         spaceRef.current = true;
         e.preventDefault();
+      }
+      if (e.key === "Escape" && dragRef.current) {
+        dragRef.current = null;
+        draw();
       }
     };
     const up = (e: KeyboardEvent) => {
@@ -1917,7 +1961,7 @@ export default function CanvasView() {
       window.removeEventListener("keydown", down);
       window.removeEventListener("keyup", up);
     };
-  }, []);
+  }, [draw]);
 
   const wrapperClass = `canvas-wrap tool-${tool}`;
 

@@ -23,6 +23,7 @@ export type OperationType =
   | "primitive.updated"
   | "primitive.deleted"
   | "primitive.restored"
+  | "area.deleted"
   | "legend.created"
   | "legend.updated"
   | "legend.deleted"
@@ -235,6 +236,7 @@ const OPERATION_TYPES = new Set<string>([
   "primitive.updated",
   "primitive.deleted",
   "primitive.restored",
+  "area.deleted",
   "legend.created",
   "legend.updated",
   "legend.deleted",
