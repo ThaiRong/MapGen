@@ -120,6 +120,9 @@ import {
   tokenRotationDeg,
   tryValidateTokenEntity,
   tryValidateTokenSpec,
+  dataUrlByteLength,
+  shouldDownscaleImage,
+  downscaleFactor,
 } from "../src/core/tokens";
 import {
   pixelsToWorld,
@@ -2412,5 +2415,43 @@ const mmRect = minimapWorldRect(mmWorld, { x: 1000, y: 0, width: 200, height: 20
 assert(mmRect.x === -100 && mmRect.x + mmRect.width === 1200, "мини-карта: объединение содержимого и вида");
 const mmEmpty = minimapWorldRect(null, null);
 assert(mmEmpty.width === 800 && mmEmpty.height === 600, "мини-карта: пустая карта — область по умолчанию");
+
+// 62. Итерация 16: нейросетевые образы токенов
+// 62.1 Промпт: кастомный редактируемый суффикс; дефолт прежний (подложки не сломаны)
+{
+  let body = "";
+  const capFetch = ((_url: string, init?: RequestInit) => {
+    body = String(init?.body ?? "");
+    return Promise.resolve(new Response(JSON.stringify({ images: ["QUJD"] }), { status: 200 }));
+  }) as unknown as FetchFn;
+  await new SdWebuiAdapter(DEFAULT_IMAGE_MODEL_SETTINGS, capFetch).generate("фигура в плаще", { width: 512, height: 512 }, "single object token, isolated");
+  assert(JSON.parse(body).prompt.includes("single object token, isolated") && JSON.parse(body).prompt.includes("фигура в плаще"), "нейро-токены: суффикс редактируемый и входит в промпт");
+  let body2 = "";
+  const capFetch2 = ((_url: string, init?: RequestInit) => {
+    body2 = String(init?.body ?? "");
+    return Promise.resolve(new Response(JSON.stringify({ images: ["QUJD"] }), { status: 200 }));
+  }) as unknown as FetchFn;
+  await new SdWebuiAdapter(DEFAULT_IMAGE_MODEL_SETTINGS, capFetch2).generate("схема", { width: 512, height: 512 });
+  assert(JSON.parse(body2).prompt.includes("schematic"), "нейро-токены: дефолтный суффикс подложек не изменился");
+}
+// 62.2 Постобработка: размер data URL и коэффициент уменьшения
+const fakeDataUrl = (n: number) => `data:image/png;base64,${"A".repeat(n)}`;
+assert(dataUrlByteLength(fakeDataUrl(100)) === 75, "постобработка: байты data URL (3/4 base64)");
+assert(!shouldDownscaleImage(fakeDataUrl(100), 4 * 1024 * 1024), "постобработка: в пределах лимита — без уменьшения");
+assert(shouldDownscaleImage(fakeDataUrl(8_000_000), 4 * 1024 * 1024), "постобработка: превышение лимита — флаг");
+const k = downscaleFactor(fakeDataUrl(8_000_000), 4 * 1024 * 1024);
+assert(k < 1 && Math.abs(k - Math.sqrt((4 * 1024 * 1024) / 6000000)) < 0.01, "постобработка: коэффициент квадратичный");
+assert(downscaleFactor(fakeDataUrl(100), 4 * 1024 * 1024) === 1, "постобработка: без превышения коэффициент 1");
+// 62.3 Сгенерированный образ — обычная image-спека: стек, подписи, туман (реиспользование 13.x)
+const neuralSpec = specFromImage("nn-1", "Из тени", "data:image/png;base64,QUJD", 128, 128, tsNow);
+let pnn = createProject("Нейро-токен");
+const nnAdd = addToken(pnn, pnn.rootMapId, neuralSpec, 0, 0);
+pnn = nnAdd.project;
+pnn = updateToken(pnn, pnn.rootMapId, nnAdd.tokenId, { count: 3, labelShow: true });
+let nnProj = projectForPlayer(pnn.maps[pnn.rootMapId], pnn.tokenStates);
+assert(nnProj.tokens.length === 1 && nnProj.tokens[0].count === 3 && nnProj.tokens[0].labelShow, "нейро-токены: стек и подписи работают как у импортированных");
+pnn = setMapFog(pnn, pnn.rootMapId, { ...emptyFog(), objects: paintFogCircle(emptyFog().objects, 0, 0, 50, false) });
+nnProj = projectForPlayer(pnn.maps[pnn.rootMapId], pnn.tokenStates);
+assert(nnProj.tokens.length === 0 && !JSON.stringify(nnProj).includes("data:image"), "нейро-токены: туман скрывает образ, data URL не уходит игроку");
 
 console.log(`\nВсе ${passed} проверок пройдены`);

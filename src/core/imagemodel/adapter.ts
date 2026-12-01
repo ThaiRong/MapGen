@@ -35,8 +35,15 @@ export interface GeneratedImage {
 export interface ImageModelAdapter {
   /** Доступен ли локальный сервер и загружена ли в нём модель. */
   check(): Promise<{ ok: boolean; info: string }>;
-  /** Генерация картинки по свободному описанию. */
-  generate(prompt: string, size: { width: number; height: number }): Promise<GeneratedImage>;
+  /**
+   * Генерация картинки по свободному описанию. suffix — редактируемый
+   * технический суффикс промпта (нейтральный, без сеттинговых слов).
+   */
+  generate(
+    prompt: string,
+    size: { width: number; height: number },
+    suffix?: string,
+  ): Promise<GeneratedImage>;
 }
 
 export const DEFAULT_IMAGE_MODEL_SETTINGS: ImageModelSettings = {

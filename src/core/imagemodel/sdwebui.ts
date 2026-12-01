@@ -44,13 +44,13 @@ function ensureLocalHost(host: string): string {
   return normalized;
 }
 
-/** Промпт детерминирован и нейтрален по стилю: чистая схема, без сеттинга. */
-function buildPrompt(userText: string): string {
-  return [
-    "top-down flat schematic map, black line drawing on white background,",
-    "clean vector-like outlines, no shading, no text, no labels, high contrast,",
-    userText,
-  ].join(" ");
+/** Промпт по умолчанию для подложек (нейтральная схема). */
+const DEFAULT_SUFFIX =
+  "top-down flat schematic map, black line drawing on white background, clean vector-like outlines, no shading, no text, no labels, high contrast";
+
+/** Промпт детерминирован и нейтрален по стилю: описание + суффикс. */
+function buildPrompt(userText: string, suffix: string): string {
+  return [suffix, userText].join(", ");
 }
 
 export class SdWebuiAdapter implements ImageModelAdapter {
@@ -104,7 +104,7 @@ export class SdWebuiAdapter implements ImageModelAdapter {
     }
   }
 
-  async generate(prompt: string, size: { width: number; height: number }): Promise<GeneratedImage> {
+  async generate(prompt: string, size: { width: number; height: number }, suffix?: string): Promise<GeneratedImage> {
     if (!prompt.trim()) {
       throw new ModelError("Пустое описание для генерации", "invalid-response");
     }
@@ -116,7 +116,7 @@ export class SdWebuiAdapter implements ImageModelAdapter {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          prompt: buildPrompt(prompt),
+          prompt: buildPrompt(prompt, suffix?.trim() ? suffix.trim() : DEFAULT_SUFFIX),
           negative_prompt: "text, letters, watermark, photorealistic, gradient",
           width,
           height,

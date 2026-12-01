@@ -210,6 +210,19 @@ const storage = createStorage();
 const MODEL_SETTINGS_KEY = "mapgen-model-settings";
 const MINIMAP_KEY = "mapgen-minimap-visible";
 const UI_STATE_KEY = "mapgen-ui-state-v1";
+const IMAGE_SUFFIX_KEY = "mapgen-image-prompt-suffix";
+
+/** Технический суффикс промпта образов токенов (редактируемый, нейтральный). */
+export const DEFAULT_TOKEN_IMAGE_SUFFIX =
+  "single object token, isolated on plain uniform light background, centered, full figure visible, clean silhouette, no text";
+
+function loadImagePromptSuffix(): string {
+  try {
+    return localStorage.getItem(IMAGE_SUFFIX_KEY) || DEFAULT_TOKEN_IMAGE_SUFFIX;
+  } catch {
+    return DEFAULT_TOKEN_IMAGE_SUFFIX;
+  }
+}
 
 interface UiState {
   rightWidth: number;
@@ -531,6 +544,9 @@ export interface AppState {
   checkImageModelConnection: () => Promise<void>;
   /** Генерация картинки локальной моделью и установка её подложкой карты. */
   generateUnderlayFromModel: (mapId: MapId, prompt: string) => Promise<void>;
+  /** Редактируемый технический суффикс промпта (токены, итерация 16). */
+  imagePromptSuffix: string;
+  setImagePromptSuffix: (suffix: string) => void;
 
   /* Туман войны (итерация 7) */
   fogRadius: number;
@@ -1895,6 +1911,16 @@ export const useAppStore = create<AppState>()((set, get) => {
 
     imageModelSettings: loadImageModelSettings(),
     imageModelStatus: loadImageModelSettings().enabled ? "unknown" : "off",
+    imagePromptSuffix: loadImagePromptSuffix(),
+
+    setImagePromptSuffix: (suffix) => {
+      set({ imagePromptSuffix: suffix });
+      try {
+        localStorage.setItem(IMAGE_SUFFIX_KEY, suffix);
+      } catch {
+        // localStorage недоступен — суффикс живёт в сессии.
+      }
+    },
 
     setImageModelSettings: (patch) => {
       const next = { ...get().imageModelSettings, ...patch };

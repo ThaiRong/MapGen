@@ -576,3 +576,23 @@ export function getStateById(
 ): TokenStateDef | undefined {
   return states?.find((s) => s.id === id);
 }
+
+/* ---------- Постобработка образов (итерация 16) ---------- */
+
+/** Размер data URL в байтах (base64 ≈ 3/4 длины). */
+export function dataUrlByteLength(dataUrl: string): number {
+  const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+  return Math.floor((base64.length * 3) / 4);
+}
+
+/** Нужно ли уменьшить изображение, чтобы уложиться в лимит байт. */
+export function shouldDownscaleImage(dataUrl: string, maxBytes: number): boolean {
+  return dataUrlByteLength(dataUrl) > maxBytes;
+}
+
+/** Линейный коэффициент уменьшения для квадратичного роста байт (PNG ≈). */
+export function downscaleFactor(dataUrl: string, maxBytes: number): number {
+  const bytes = dataUrlByteLength(dataUrl);
+  if (bytes <= maxBytes) return 1;
+  return Math.sqrt(maxBytes / bytes);
+}

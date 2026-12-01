@@ -14,6 +14,7 @@ import {
 import { useAppStore } from "../state/store";
 import ConfirmDialog from "./ConfirmDialog";
 import TokenPreview from "./TokenPreview";
+import NeuralTokenBlock from "./NeuralTokenBlock";
 
 function newSeed(): string {
   return `t-${Math.floor(Math.random() * 0xffffffff).toString(36)}-${Date.now().toString(36)}`;
@@ -253,6 +254,12 @@ export default function TokensDialog({ open, onClose }: { open: boolean; onClose
                 образ; цвета и слои можно подправить вручную.
               </div>
             )}
+            <NeuralTokenBlock
+              onAdded={(spec) => {
+                saveToken(spec);
+                setEditingId(spec.id);
+              }}
+            />
           </div>
         </div>
 
