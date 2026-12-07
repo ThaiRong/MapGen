@@ -22,6 +22,8 @@ export interface ImageModelSettings {
   enabled: boolean;
   /** Адрес локального сервера. Только 127.0.0.1 / localhost. */
   host: string;
+  /** Имя модели ControlNet на сервере (пусто — ControlNet недоступен). */
+  controlNetModel?: string;
 }
 
 /** Сгенерированная картинка: data URL + размеры. */
@@ -31,18 +33,41 @@ export interface GeneratedImage {
   height: number;
 }
 
+/** Опции генерации (итерация 17.3): стиль и воспроизводимое зерно. */
+export interface GenerateOptions {
+  /** Технический суффикс промпта (переопределяет дефолт). */
+  suffix?: string;
+  /** Свободный текст стиля (например, имя LoRA с триггер-словом). */
+  style?: string;
+  /** Зерно: -1/undefined — случайное (серверное), иначе воспроизводимо. */
+  seed?: number;
+}
+
+/** ControlNet (итерация 17.2): каркас «одевается» нейросетью. */
+export interface ControlNetOptions {
+  mode: "lineart" | "scribble";
+  weight: number;
+  /** Имя модели ControlNet на сервере (обязательно для режима). */
+  model: string;
+}
+
+export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
+
 /** Контракт адаптера. Ядро и интерфейс видят лишь этот интерфейс. */
 export interface ImageModelAdapter {
   /** Доступен ли локальный сервер и загружена ли в нём модель. */
   check(): Promise<{ ok: boolean; info: string }>;
+  /** Генерация картинки по свободному описанию (txt2img). */
+  generate(prompt: string, size: { width: number; height: number }, opts?: GenerateOptions): Promise<GeneratedImage>;
   /**
-   * Генерация картинки по свободному описанию. suffix — редактируемый
-   * технический суффикс промпта (нейтральный, без сеттинговых слов).
+   * img2img по каркасу пользователя с опциональным ControlNet.
+   * При ошибке сервера — ModelError (вызывающий решает про фолбэк).
    */
-  generate(
+  generateImg2Img(
+    initImageBase64: string,
     prompt: string,
     size: { width: number; height: number },
-    suffix?: string,
+    opts?: GenerateOptions & { controlNet?: ControlNetOptions },
   ): Promise<GeneratedImage>;
 }
 
@@ -59,6 +84,7 @@ export function loadImageModelSettings(storage: Pick<Storage, "getItem"> = local
     return {
       enabled: parsed.enabled === true,
       host: typeof parsed.host === "string" && parsed.host ? parsed.host : DEFAULT_IMAGE_MODEL_SETTINGS.host,
+      controlNetModel: typeof parsed.controlNetModel === "string" ? parsed.controlNetModel : "",
     };
   } catch {
     return { ...DEFAULT_IMAGE_MODEL_SETTINGS };

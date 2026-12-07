@@ -80,6 +80,21 @@ export interface PlayerProjection {
     labelSize: number;
   }[];
   tokens: PlayerToken[];
+  /**
+   * Подложка для игрока (итерация 17.1): передаётся ТОЛЬКО когда у
+   * подложки включён флаг «показывать игрокам»; растр уже обработан
+   * мастером (туман «ландшафт» затемнён) — вставляется через параметр.
+   */
+  underlay?: PlayerUnderlay;
+}
+
+/** Подложка, готовая для окна игрока (туман уже применён к растру). */
+export interface PlayerUnderlay {
+  dataUrl: string;
+  x: number;
+  y: number;
+  worldWidth: number;
+  worldHeight: number;
 }
 
 /**
@@ -87,11 +102,18 @@ export interface PlayerProjection {
  * разрешённые сущности. Заметки (note) в проекцию не входят вовсе.
  * Состояния токенов передаются с проектом: без них — только базовые.
  */
-export function projectForPlayer(map: MapNode, tokenStates: TokenStateDef[] = defaultTokenStates()): PlayerProjection {
+export function projectForPlayer(
+  map: MapNode,
+  tokenStates: TokenStateDef[] = defaultTokenStates(),
+  opts?: { playerUnderlay?: PlayerUnderlay },
+): PlayerProjection {
   const stateById = new Map<string, TokenStateDef>(tokenStates.map((s) => [s.id, s]));
   return {
     id: map.id,
     name: map.name,
+    ...(opts?.playerUnderlay && map.underlay?.playerVisible === true
+      ? { underlay: opts.playerUnderlay }
+      : null),
     primitives: map.primitives.filter((p) => primitiveVisibleToPlayer(map, p)),
     markers: map.entities
       .filter((e) => markerVisibleToPlayer(map, e.x, e.y, e.playerVisible))

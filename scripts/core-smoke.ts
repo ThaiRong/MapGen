@@ -65,6 +65,7 @@ import {
   updateMarkerLabel,
   selectAreaContents,
   deleteAreaContents,
+  setUnderlayPlayerVisible,
   setMapView,
   setMapFog,
   setMarkerPlayerVisible,
@@ -91,6 +92,7 @@ import {
   invertMask,
   maskForPolygon,
   paintFogCircle,
+  applyFogToRaster,
 } from "../src/core/fog";
 import { projectForPlayer } from "../src/core/projection";
 import {
@@ -2426,7 +2428,7 @@ assert(mmEmpty.width === 800 && mmEmpty.height === 600, "мини-карта: п
     body = String(init?.body ?? "");
     return Promise.resolve(new Response(JSON.stringify({ images: ["QUJD"] }), { status: 200 }));
   }) as unknown as FetchFn;
-  await new SdWebuiAdapter(DEFAULT_IMAGE_MODEL_SETTINGS, capFetch).generate("фигура в плаще", { width: 512, height: 512 }, "single object token, isolated");
+  await new SdWebuiAdapter(DEFAULT_IMAGE_MODEL_SETTINGS, capFetch).generate("фигура в плаще", { width: 512, height: 512 }, { suffix: "single object token, isolated" });
   assert(JSON.parse(body).prompt.includes("single object token, isolated") && JSON.parse(body).prompt.includes("фигура в плаще"), "нейро-токены: суффикс редактируемый и входит в промпт");
   let body2 = "";
   const capFetch2 = ((_url: string, init?: RequestInit) => {
@@ -2457,8 +2459,7 @@ nnProj = projectForPlayer(pnn.maps[pnn.rootMapId], pnn.tokenStates);
 assert(nnProj.tokens.length === 0 && !JSON.stringify(nnProj).includes("data:image"), "нейро-токены: туман скрывает образ, data URL не уходит игроку");
 
 // 63. Фикс F2: удаление по области
-let pdel = createProject("Удаление по области");
-const dlLineType = pdel.legend.find((t) => t.shape === "line")!.id;
+let pdel = createProject("Удаление по области");const dlLineType = pdel.legend.find((t) => t.shape === "line")!.id;
 const dlAreaType = pdel.legend.find((t) => t.shape === "area")!.id;
 const dlPointType = pdel.legend.find((t) => t.shape === "point")!.id;
 // Линия полностью внутри; область — bbox пересекает рамку (вершин внутри нет); точка снаружи.
@@ -2505,5 +2506,118 @@ assert(
     (delUndo.project.maps[pdel.rootMapId].tokens ?? []).length === 1,
   "удаление-по-области: undo возвращает примитивов, маркеров и токенов целиком",
 );
+
+// 64. Итерация 17: подложка игрокам, туман на растре, ControlNet, seed
+// 64.1 Флаг подложки в проекции: выкл по умолчанию, вкл — только с явным растром
+let pu17 = createProject("Подложка игрокам");
+pu17 = setMapUnderlay(pu17, pu17.rootMapId, {
+  dataUrl: "data:image/png;base64,QUJD",
+  name: "карта.png",
+  naturalWidth: 64,
+  naturalHeight: 64,
+  opacity: 0.5,
+  visible: true,
+  x: -400,
+  y: -300,
+  worldWidth: 800,
+  createdAt: tsNow,
+  updatedAt: tsNow,
+});
+const playerU17 = { dataUrl: "data:image/png;base64,QUJD", x: -400, y: -300, worldWidth: 800, worldHeight: 800 };
+let proj17 = projectForPlayer(pu17.maps[pu17.rootMapId], pu17.tokenStates, { playerUnderlay: playerU17 });
+assert(proj17.underlay === undefined, "17.1: флаг выключен — подложка игроку не передаётся (дефолт итерации 11)");
+pu17 = setUnderlayPlayerVisible(pu17, pu17.rootMapId, true);
+proj17 = projectForPlayer(pu17.maps[pu17.rootMapId], pu17.tokenStates, { playerUnderlay: playerU17 });
+assert(proj17.underlay?.worldWidth === 800, "17.1: флаг включён — подложка в проекции");
+pu17 = setUnderlayPlayerVisible(pu17, pu17.rootMapId, false);
+proj17 = projectForPlayer(pu17.maps[pu17.rootMapId], pu17.tokenStates, { playerUnderlay: playerU17 });
+assert(proj17.underlay === undefined, "17.1: повторное выключение убирает подложку");
+// 64.2 Туман на растре: только «ландшафт», скрытое перезаписано
+{
+  // Растр 128×128 — два тайла по 64 px. Скрыт тайл (0,0), раскрыт (1,1).
+  const rWidth = 128;
+  const rHeight = 128;
+  const rData = new Uint8ClampedArray(rWidth * rHeight * 4).fill(200);
+  for (let i = 3; i < rData.length; i += 4) rData[i] = 255;
+  const mask = paintFogCircle({ inverted: false, tiles: [] }, 32, 32, 10, false); // скрыть круг в тайле (0,0)
+  applyFogToRaster({ width: rWidth, height: rHeight, data: rData }, mask);
+  const px = (x: number, y: number) => (y * rWidth + x) * 4;
+  assert(rData[px(32, 32)] === 13 && rData[px(32, 32) + 1] === 14 && rData[px(32, 32) + 2] === 18, "17.1: скрытый туманом пиксель затемнён");
+  assert(rData[px(96, 96)] === 200, "17.1: раскрытый пиксель не тронут");
+  // Пустая маска (топография/интерактивные не передаём) — растр без изменений.
+  const rData2 = new Uint8ClampedArray(rWidth * rHeight * 4).fill(200);
+  for (let i = 3; i < rData2.length; i += 4) rData2[i] = 255;
+  applyFogToRaster({ width: rWidth, height: rHeight, data: rData2 }, { inverted: false, tiles: [] });
+  assert(rData2[px(32, 32)] === 200, "17.1: пустая маска ландшафта — растр без изменений");
+}
+// 64.3 img2img + ControlNet на мок-фетче: args, вес, seed, init_images
+{
+  let body = "";
+  const capFetch = ((_url: string, init?: RequestInit) => {
+    body = String(init?.body ?? "");
+    return Promise.resolve(new Response(JSON.stringify({ images: ["QUJD"] }), { status: 200 }));
+  }) as unknown as FetchFn;
+  const img = await new SdWebuiAdapter(DEFAULT_IMAGE_MODEL_SETTINGS, capFetch).generateImg2Img(
+    "aW5pdA==",
+    "описание",
+    { width: 512, height: 512 },
+    {
+      seed: 12345,
+      style: "мой-стиль",
+      controlNet: { mode: "scribble", weight: 1.4, model: "cn-lineart" },
+    },
+  );
+  const payload = JSON.parse(body) as Record<string, unknown>;
+  const cn = (payload.alwayson_scripts as { ControlNet: { args: Record<string, unknown>[] } }).ControlNet.args[0];
+  assert((payload.init_images as string[])[0] === "aW5pdA==", "17.2: init_images с base64 каркаса");
+  assert(cn.module === "scribble" && cn.model === "cn-lineart" && cn.weight === 1.4, "17.2: controlnet args (режим, модель, вес)");
+  assert(payload.seed === 12345, "17.3: seed уходит в payload img2img");
+  assert(String(payload.prompt).includes("мой-стиль") && String(payload.prompt).includes("описание"), "17.3: стиль в промпте img2img");
+  assert(img.dataUrl === "data:image/png;base64,QUJD", "17.2: результат img2img — data URL");
+}
+// 64.4 seed в txt2img и фолбэк-поведение адаптера (ошибка HTTP)
+{
+  let body = "";
+  const capFetch = ((_url: string, init?: RequestInit) => {
+    body = String(init?.body ?? "");
+    return Promise.resolve(new Response(JSON.stringify({ images: ["QUJD"] }), { status: 200 }));
+  }) as unknown as FetchFn;
+  await new SdWebuiAdapter(DEFAULT_IMAGE_MODEL_SETTINGS, capFetch).generate("тест", { width: 512, height: 512 }, { seed: 777 });
+  assert(JSON.parse(body).seed === 777, "17.3: seed уходит в payload txt2img");
+  let threwCn = false;
+  try {
+    await new SdWebuiAdapter(DEFAULT_IMAGE_MODEL_SETTINGS, () => Promise.resolve(new Response("err", { status: 500 })) as unknown as FetchFn).generateImg2Img("aW5pdA==", "тест", { width: 512, height: 512 }, { controlNet: { mode: "lineart", weight: 1, model: "m" } });
+  } catch {
+    threwCn = true;
+  }
+  assert(threwCn, "17.2: ошибка сервера img2img — ModelError (сторона store делает фолбэк txt2img)");
+  let threwNoModel = false;
+  try {
+    await new SdWebuiAdapter(DEFAULT_IMAGE_MODEL_SETTINGS, capFetch).generateImg2Img("aW5pdA==", "тест", { width: 512, height: 512 }, { controlNet: { mode: "lineart", weight: 1, model: "  " } });
+  } catch (e) {
+    threwNoModel = e instanceof Error && e.message.includes("ControlNet");
+  }
+  assert(threwNoModel, "17.2: пустая модель ControlNet — понятный отказ");
+}
+// 64.5 Миграция: подложка без флага открывается, флаг переживает сериализацию
+const legacy17 = JSON.parse(serializeProject(createProject("Старый 17"))) as Record<string, unknown>;
+(legacy17.maps as Record<string, Record<string, unknown>>)[legacy17.rootMapId as string].underlay = {
+  dataUrl: "data:image/png;base64,QUJD",
+  name: "старая.png",
+  naturalWidth: 10,
+  naturalHeight: 10,
+  opacity: 0.5,
+  visible: true,
+  x: 0,
+  y: 0,
+  worldWidth: 100,
+};
+const mig17 = deserializeProject(JSON.stringify(legacy17));
+assert(mig17.maps[mig17.rootMapId].underlay?.playerVisible === undefined, "17.1: миграция — подложка без флага, дефолт выкл");
+const round17 = deserializeProject(serializeProject(pu17));
+// pu17 флаг выключен в конце 64.1 — включим снова для сериализации
+const pu17On = setUnderlayPlayerVisible(round17, round17.rootMapId, true);
+const round17b = deserializeProject(serializeProject(pu17On));
+assert(round17b.maps[round17b.rootMapId].underlay?.playerVisible === true, "17.1: флаг переживает сохранение");
 
 console.log(`\nВсе ${passed} проверок пройдены`);

@@ -473,7 +473,8 @@ export function setMapGrid(
 
 /* ---------- Подложка (итерация 11) ---------- */
 
-/** Толерантная валидация подложки: битые данные отбрасываются. */export function tryValidateUnderlay(raw: unknown): UnderlaySettings | undefined {
+/** Толерантная валидация подложки: битые данные отбрасываются. */
+export function tryValidateUnderlay(raw: unknown): UnderlaySettings | undefined {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
   const u = raw as Record<string, unknown>;
   if (typeof u.dataUrl !== "string" || !u.dataUrl.startsWith("data:image/")) return undefined;
@@ -491,6 +492,7 @@ export function setMapGrid(
     naturalHeight: nh,
     opacity: num(u.opacity, 0.5, 0.05, 1),
     visible: u.visible !== false,
+    ...(u.playerVisible === true ? { playerVisible: true } : null),
     x: num(u.x, 0, -1e9, 1e9),
     y: num(u.y, 0, -1e9, 1e9),
     worldWidth: num(u.worldWidth, 800, 10, 100000),
@@ -1107,6 +1109,22 @@ export function updateMarkerLabel(
     updatedAt: ts,
   };
   return touch({ ...project, maps: { ...project.maps, [mapId]: updated } });
+}
+
+/** Флаг «показывать подложку игрокам» (итерация 17.1). */
+export function setUnderlayPlayerVisible(
+  project: Project,
+  mapId: MapId,
+  playerVisible: boolean,
+): Project {
+  const map = project.maps[mapId];
+  if (!map?.underlay) throw new Error("Подложка не задана");
+  const ts = now();
+  const next: UnderlaySettings = { ...map.underlay, playerVisible, updatedAt: ts };
+  return touch({
+    ...project,
+    maps: { ...project.maps, [mapId]: { ...map, underlay: next, updatedAt: ts } },
+  });
 }
 
 export function deleteToken(project: Project, mapId: MapId, tokenId: EntityId): Project {

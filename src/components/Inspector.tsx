@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { countChildren, legendTypeById } from "../core/project";
 import { catalogIcons, GLYPH_NAMES, MOUNT_NAMES } from "../core/icons";
 import type { GridSettings, LegendShape, MapScale } from "../core/types";
+import { dataUrlByteLength } from "../core/tokens";
 import {
   useAppStore,
   useSelectedMarker,
@@ -1074,6 +1075,7 @@ function UnderlaySection({ mapId }: { mapId: string }) {
   const primitiveCount = useAppStore((s) => s.project.maps[mapId]?.primitives.length ?? 0);
   const setUnderlay = useAppStore((s) => s.setUnderlay);
   const updateUnderlayProps = useAppStore((s) => s.updateUnderlayProps);
+  const setUnderlayPlayerVisibleById = useAppStore((s) => s.setUnderlayPlayerVisibleById);
   const vectorizeUnderlay = useAppStore((s) => s.vectorizeUnderlay);
   const fileRef = useRef<HTMLInputElement>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -1150,6 +1152,27 @@ function UnderlaySection({ mapId }: { mapId: string }) {
               />{" "}
               Показывать подложку (удобно отключать при обводке)
             </label>
+          </div>
+          <div className="field">
+            <label>
+              <input
+                type="checkbox"
+                checked={underlay.playerVisible === true}
+                onChange={(e) => setUnderlayPlayerVisibleById(mapId, e.target.checked)}
+              />{" "}
+              Показывать игрокам — под туманом «ландшафт»
+            </label>
+            {underlay.playerVisible === true &&
+              (() => {
+                const mb = Math.round(dataUrlByteLength(underlay.dataUrl) / 1024 / 102.4) / 10;
+                return (
+                  <div className="hint">
+                    В окно игрока передаётся копия растра с затемнёнными скрытыми туманом
+                    областями (уменьшается автоматически при превышении лимита). Текущий
+                    размер: {mb} МБ.
+                  </div>
+                );
+              })()}
           </div>
           <div className="field">
             <label>Непрозрачность: {Math.round(underlay.opacity * 100)}%</label>
@@ -1250,84 +1273,6 @@ function UnderlaySection({ mapId }: { mapId: string }) {
  * opt-in). См. docs/LOCAL_IMAGE_MODEL.md. Ядро и генераторы от модели
  * не зависят: она рисует картинку, которую мастер обводит вручную.
  */
-function ImageModelBlock({ mapId }: { mapId: string }) {
-  const settings = useAppStore((s) => s.imageModelSettings);
-  const status = useAppStore((s) => s.imageModelStatus);
-  const setImageModelSettings = useAppStore((s) => s.setImageModelSettings);
-  const checkImageModelConnection = useAppStore((s) => s.checkImageModelConnection);
-  const generateUnderlayFromModel = useAppStore((s) => s.generateUnderlayFromModel);
-  const [prompt, setPrompt] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  return (
-    <div className="image-model-block">
-      <h2>Локальная нейросеть (картинки)</h2>
-      <div className="hint">
-        Генерация подложки локальной моделью изображений. Работает только с сервером на
-        этом компьютере (127.0.0.1), полностью офлайн. Установка: docs/LOCAL_IMAGE_MODEL.md.
-      </div>
-      <div className="field">
-        <label>
-          <input
-            type="checkbox"
-            checked={settings.enabled}
-            onChange={(e) => setImageModelSettings({ enabled: e.target.checked })}
-          />{" "}
-          Включить генерацию изображений
-        </label>
-      </div>
-      {settings.enabled && (
-        <>
-          <div className="field">
-            <label>Адрес локального сервера (только 127.0.0.1 / localhost)</label>
-            <input
-              type="text"
-              key={settings.host}
-              defaultValue={settings.host}
-              onBlur={(e) => setImageModelSettings({ host: e.target.value })}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-              }}
-            />
-          </div>
-          <div className="buttons">
-            <button disabled={status === "checking"} onClick={() => void checkImageModelConnection()}>
-              {status === "checking" ? "Проверка…" : "Проверить соединение"}
-            </button>
-          </div>
-          <div className="field">
-            <label>Описание схемы для генерации</label>
-            <textarea
-              rows={3}
-              placeholder="например: план здания с несколькими комнатами и коридорами, вид сверху"
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-            />
-          </div>
-          <div className="buttons">
-            <button
-              disabled={busy || !prompt.trim() || status !== "available"}
-              title={
-                status !== "available"
-                  ? "Сначала проверьте соединение — сервер должен отвечать"
-                  : "Сгенерировать картинку и подложить под карту"
-              }
-              onClick={() => {
-                setBusy(true);
-                void generateUnderlayFromModel(mapId, prompt).finally(() => setBusy(false));
-              }}
-            >
-              {busy ? "Генерация…" : "Сгенерировать подложку"}
-            </button>
-          </div>
-          {status === "unavailable" && (
-            <div className="hint">Сервер не отвечает. Запустите его локально — см. docs/LOCAL_IMAGE_MODEL.md.</div>
-          )}
-        </>
-      )}
-    </div>
-  );
-}
 
 /* ---------- Генеративное поле боя (итерация 12) ---------- */
 
@@ -1393,5 +1338,215 @@ function BattleSection({ mapId }: { mapId: string }) {
         onCancel={() => setConfirmRegen(false)}
       />
     </>
+  );
+}
+function ImageModelBlock({ mapId }: { mapId: string }) {
+  const settings = useAppStore((s) => s.imageModelSettings);
+  const status = useAppStore((s) => s.imageModelStatus);
+  const setImageModelSettings = useAppStore((s) => s.setImageModelSettings);
+  const checkImageModelConnection = useAppStore((s) => s.checkImageModelConnection);
+  const generateUnderlayFromModel = useAppStore((s) => s.generateUnderlayFromModel);
+  const renderUnderlaySkeleton = useAppStore((s) => s.renderUnderlaySkeleton);
+  const imageStyle = useAppStore((s) => s.imageStyle);
+  const setImageStyle = useAppStore((s) => s.setImageStyle);
+  const [prompt, setPrompt] = useState("");
+  const [seedText, setSeedText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [useControlNet, setUseControlNet] = useState(false);
+  const [cnMode, setCnMode] = useState<"lineart" | "scribble">("lineart");
+  const [cnWeight, setCnWeight] = useState(1);
+  const [cnIncludeGrid, setCnIncludeGrid] = useState(false);
+  const [skeletonPreview, setSkeletonPreview] = useState<string | null>(null);
+
+  const parsedSeed = seedText.trim() === "" ? undefined : Number(seedText);
+  const seed = parsedSeed !== undefined && Number.isFinite(parsedSeed) && parsedSeed >= 0 ? Math.floor(parsedSeed) : undefined;
+
+  const updateSkeletonPreview = async (includeGrid: boolean) => {
+    const result = await renderUnderlaySkeleton(mapId, includeGrid);
+    setSkeletonPreview(result?.dataUrl ?? null);
+  };
+
+  const generate = () => {
+    setBusy(true);
+    void generateUnderlayFromModel(mapId, prompt, {
+      seed,
+      style: imageStyle.trim() || undefined,
+      controlNet: useControlNet ? { enabled: true, mode: cnMode, weight: cnWeight, includeGrid: cnIncludeGrid } : undefined,
+    }).finally(() => setBusy(false));
+  };
+
+  return (
+    <div className="image-model-block">
+      <h2>Локальная нейросеть (картинки)</h2>
+      <div className="hint">
+        Генерация подложки локальной моделью изображений. Работает только с сервером на
+        этом компьютере (127.0.0.1), полностью офлайн. Установка: docs/LOCAL_IMAGE_MODEL.md.
+      </div>
+      <div className="field">
+        <label>
+          <input
+            type="checkbox"
+            checked={settings.enabled}
+            onChange={(e) => setImageModelSettings({ enabled: e.target.checked })}
+          />{" "}
+          Включить генерацию изображений
+        </label>
+      </div>
+      {settings.enabled && (
+        <>
+          <div className="field">
+            <label>Адрес локального сервера (только 127.0.0.1 / localhost)</label>
+            <input
+              type="text"
+              key={settings.host}
+              defaultValue={settings.host}
+              onBlur={(e) => setImageModelSettings({ host: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              }}
+            />
+          </div>
+          <div className="field">
+            <label>Модель ControlNet (имя на сервере; пусто — режим каркаса недоступен)</label>
+            <input
+              type="text"
+              key={settings.controlNetModel ?? ""}
+              defaultValue={settings.controlNetModel ?? ""}
+              placeholder="например: control_v11p_sd15_lineart"
+              onBlur={(e) => setImageModelSettings({ controlNetModel: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              }}
+            />
+          </div>
+          <div className="buttons">
+            <button disabled={status === "checking"} onClick={() => void checkImageModelConnection()}>
+              {status === "checking" ? "Проверка…" : "Проверить соединение"}
+            </button>
+          </div>
+          <div className="field">
+            <label>Стиль (свободный текст: LoRA, триггер-слово; без встроенных пресетов)</label>
+            <input
+              type="text"
+              value={imageStyle}
+              placeholder="например: <lora:my-style:0.7>"
+              onChange={(e) => setImageStyle(e.target.value)}
+            />
+          </div>
+          <div className="field-row">
+            <div className="field">
+              <label>Зерно (пусто — случайное)</label>
+              <input
+                type="number"
+                min={0}
+                value={seedText}
+                placeholder="случайно"
+                onChange={(e) => setSeedText(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>&nbsp;</label>
+              <button
+                className="mini"
+                title="Случайное зерно"
+                onClick={() => setSeedText(String(Math.floor(Math.random() * 2 ** 31)))}
+              >
+                🎲 Случайное
+              </button>
+            </div>
+          </div>
+          <div className="field">
+            <label>
+              <input
+                type="checkbox"
+                checked={useControlNet}
+                onChange={(e) => {
+                  setUseControlNet(e.target.checked);
+                  if (e.target.checked) void updateSkeletonPreview(cnIncludeGrid);
+                  else setSkeletonPreview(null);
+                }}
+              />{" "}
+              Из моих набросков (ControlNet)
+            </label>
+          </div>
+          {useControlNet && (
+            <>
+              <div className="field-row">
+                <div className="field">
+                  <label>Режим</label>
+                  <select value={cnMode} onChange={(e) => setCnMode(e.target.value === "scribble" ? "scribble" : "lineart")}>
+                    <option value="lineart">lineart — контуры</option>
+                    <option value="scribble">scribble — набросок</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>Вес: {cnWeight.toFixed(1)}</label>
+                  <input
+                    type="range"
+                    min={0}
+                    max={2}
+                    step={0.1}
+                    value={cnWeight}
+                    onChange={(e) => setCnWeight(Number(e.target.value))}
+                  />
+                </div>
+              </div>
+              <div className="field">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={cnIncludeGrid}
+                    onChange={(e) => {
+                      setCnIncludeGrid(e.target.checked);
+                      void updateSkeletonPreview(e.target.checked);
+                    }}
+                  />{" "}
+                  Включить сетку в каркас
+                </label>
+              </div>
+              {skeletonPreview ? (
+                <div className="field">
+                  <label>Каркас из ваших примитивов</label>
+                  <img className="skeleton-preview" src={skeletonPreview} alt="Каркас карты" />
+                </div>
+              ) : (
+                <div className="hint">Каркас строится из примитивов текущей карты.</div>
+              )}
+            </>
+          )}
+          <div className="field">
+            <label>Описание схемы для генерации</label>
+            <textarea
+              rows={3}
+              placeholder="например: план здания с несколькими комнатами и коридорами, вид сверху"
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+            />
+          </div>
+          <div className="buttons">
+            <button
+              disabled={busy || !prompt.trim() || status !== "available" || (useControlNet && !(settings.controlNetModel ?? "").trim())}
+              title={
+                status !== "available"
+                  ? "Сначала проверьте соединение — сервер должен отвечать"
+                  : useControlNet && !(settings.controlNetModel ?? "").trim()
+                    ? "Задайте имя модели ControlNet или отключите режим каркаса"
+                    : "Сгенерировать картинку и подложить под карту"
+              }
+              onClick={generate}
+            >
+              {busy ? "Генерация…" : useControlNet ? "Сгенерировать из набросков" : "Сгенерировать подложку"}
+            </button>
+          </div>
+          {status === "unavailable" && (
+            <div className="hint">Сервер не отвечает. Запустите его локально — см. docs/LOCAL_IMAGE_MODEL.md.</div>
+          )}
+          <div className="hint">
+            При недоступном ControlNet генерация автоматически повторится обычным способом
+            (txt2img). Зерно результата показывается в статусе — вариант можно повторить.
+          </div>
+        </>
+      )}
+    </div>
   );
 }

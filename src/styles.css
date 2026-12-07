@@ -1809,3 +1809,11 @@ textarea:focus-visible,
 .resize-edge:hover {
   background-color: rgba(79, 140, 255, 0.25);
 }
+
+.skeleton-preview {
+  max-width: 100%;
+  max-height: 160px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 6px;
+  background: #16171c;
+}

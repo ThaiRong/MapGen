@@ -41,6 +41,7 @@ export type OperationType =
   | "tokenState.changed"
   | "marker.label"
   | "underlay.changed"
+  | "underlay.playerVisible"
   | "underlay.vectorized"
   | "fog.changed"
   | "entity.playerVisible";
@@ -254,6 +255,7 @@ const OPERATION_TYPES = new Set<string>([
   "tokenState.changed",
   "marker.label",
   "underlay.changed",
+  "underlay.playerVisible",
   "underlay.vectorized",
   "fog.changed",
   "entity.playerVisible",

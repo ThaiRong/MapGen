@@ -200,3 +200,38 @@ export function mapFogCategories(
   }
   return next;
 }
+
+/* ---------- Туман на растре для окна игрока (итерация 17.1) ---------- */
+
+export interface RasterData {
+  width: number;
+  height: number;
+  /** RGBA. Функция мутирует КОПИЮ вызывающего кода. */
+  data: Uint8ClampedArray | number[];
+}
+
+/**
+ * Затемняет пиксели, попавшие в скрытые туманом тайлы маски. Категория —
+ * только та, чья маска передана (для подложки это «ландшафт»: топография
+ * и интерактивные на растр не действуют). Скрытое невосстановимо из
+ * данных окна игрока: затемнённые пиксели перезаписаны.
+ */
+export function applyFogToRaster(
+  img: RasterData,
+  mask: FogMask,
+  _tileSize?: number,
+  rgb: [number, number, number] = [13, 14, 18],
+): void {
+  const { width, height, data } = img;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const t = tileOf(x, y);
+      if (!maskHidesTile(mask, tileKey(t.tx, t.ty))) continue;
+      const i = (y * width + x) * 4;
+      data[i] = rgb[0];
+      data[i + 1] = rgb[1];
+      data[i + 2] = rgb[2];
+      data[i + 3] = 255;
+    }
+  }
+}

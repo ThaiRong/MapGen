@@ -48,9 +48,16 @@ function ensureLocalHost(host: string): string {
 const DEFAULT_SUFFIX =
   "top-down flat schematic map, black line drawing on white background, clean vector-like outlines, no shading, no text, no labels, high contrast";
 
-/** Промпт детерминирован и нейтрален по стилю: описание + суффикс. */
-function buildPrompt(userText: string, suffix: string): string {
-  return [suffix, userText].join(", ");
+/** Промпт детерминирован и нейтрален по стилю: стиль, суффикс, текст. */
+function buildPrompt(userText: string, suffix: string, style?: string): string {
+  return [style?.trim(), suffix, userText].filter((p): p is string => !!p && !!p.trim()).join(", ");
+}
+
+function roundSize(size: { width: number; height: number }): { width: number; height: number } {
+  return {
+    width: Math.max(256, Math.min(1024, Math.round(size.width / 8) * 8)),
+    height: Math.max(256, Math.min(1024, Math.round(size.height / 8) * 8)),
+  };
 }
 
 export class SdWebuiAdapter implements ImageModelAdapter {
@@ -104,24 +111,28 @@ export class SdWebuiAdapter implements ImageModelAdapter {
     }
   }
 
-  async generate(prompt: string, size: { width: number; height: number }, suffix?: string): Promise<GeneratedImage> {
+  async generate(
+    prompt: string,
+    size: { width: number; height: number },
+    opts?: import("./adapter").GenerateOptions,
+  ): Promise<GeneratedImage> {
     if (!prompt.trim()) {
       throw new ModelError("Пустое описание для генерации", "invalid-response");
     }
-    const width = Math.max(256, Math.min(1024, Math.round(size.width / 8) * 8));
-    const height = Math.max(256, Math.min(1024, Math.round(size.height / 8) * 8));
+    const { width, height } = roundSize(size);
     const data = await this.request<SdTxt2ImgResponse>(
       "/sdapi/v1/txt2img",
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          prompt: buildPrompt(prompt, suffix?.trim() ? suffix.trim() : DEFAULT_SUFFIX),
+          prompt: buildPrompt(prompt, opts?.suffix?.trim() ? opts.suffix.trim() : DEFAULT_SUFFIX, opts?.style),
           negative_prompt: "text, letters, watermark, photorealistic, gradient",
           width,
           height,
           steps: 25,
           sampler_name: "Euler a",
+          seed: typeof opts?.seed === "number" ? Math.round(opts.seed) : -1,
           save_images: false,
           do_not_save_images: true,
         }),
@@ -131,6 +142,69 @@ export class SdWebuiAdapter implements ImageModelAdapter {
     const b64 = data.images?.[0];
     if (typeof b64 !== "string" || !b64) {
       throw new ModelError("Сервер вернул пустой результат генерации", "invalid-response");
+    }
+    return { dataUrl: `data:image/png;base64,${b64}`, width, height };
+  }
+
+  async generateImg2Img(
+    initImageBase64: string,
+    prompt: string,
+    size: { width: number; height: number },
+    opts?: import("./adapter").GenerateOptions & { controlNet?: import("./adapter").ControlNetOptions },
+  ): Promise<GeneratedImage> {
+    if (!initImageBase64.trim()) {
+      throw new ModelError("Пустой каркас для img2img", "invalid-response");
+    }
+    if (!prompt.trim()) {
+      throw new ModelError("Пустое описание для генерации", "invalid-response");
+    }
+    const { width, height } = roundSize(size);
+    const controlNet = opts?.controlNet;
+    if (controlNet && !controlNet.model.trim()) {
+      throw new ModelError(
+        "ControlNet включён, но имя модели не задано — укажите его в настройках или отключите режим",
+        "not-enabled",
+      );
+    }
+    const payload: Record<string, unknown> = {
+      init_images: [initImageBase64],
+      prompt: buildPrompt(prompt, opts?.suffix?.trim() ? opts.suffix.trim() : DEFAULT_SUFFIX, opts?.style),
+      negative_prompt: "text, letters, watermark",
+      width,
+      height,
+      steps: 25,
+      sampler_name: "Euler a",
+      denoising_strength: 0.65,
+      seed: typeof opts?.seed === "number" ? Math.round(opts.seed) : -1,
+      save_images: false,
+      do_not_save_images: true,
+    };
+    if (controlNet) {
+      payload.alwayson_scripts = {
+        ControlNet: {
+          args: [
+            {
+              input_image: initImageBase64,
+              module: controlNet.mode === "scribble" ? "scribble" : "lineart",
+              model: controlNet.model.trim(),
+              weight: Math.max(0, Math.min(2, controlNet.weight)),
+            },
+          ],
+        },
+      };
+    }
+    const data = await this.request<SdTxt2ImgResponse>(
+      "/sdapi/v1/img2img",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      GENERATE_TIMEOUT_MS,
+    );
+    const b64 = data.images?.[0];
+    if (typeof b64 !== "string" || !b64) {
+      throw new ModelError("Сервер вернул пустой результат img2img", "invalid-response");
     }
     return { dataUrl: `data:image/png;base64,${b64}`, width, height };
   }

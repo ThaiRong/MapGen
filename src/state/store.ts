@@ -60,6 +60,7 @@ import {
   setMapGrid,
   setMapScale,
   setMapUnderlay,
+  setUnderlayPlayerVisible,
   updateMapUnderlay,
   addPrimitives,
   ensureSchemeContourType,
@@ -95,6 +96,7 @@ import type {
   LocationKind,
   LocationLinkEntity,
   MapId,
+  MapNode,
   MapScale,
   MapView,
   Primitive,
@@ -106,6 +108,7 @@ import type {
 } from "../core/types";
 import { snapDeltaToGrid, snapPointToGrid } from "../core/grid";
 import {
+  dataUrlByteLength,
   loadTokenLibrary,
   saveTokenLibrary,
   type TokenSpec,
@@ -140,17 +143,62 @@ export function decodeImageDataUrl(dataUrl: string): Promise<{ width: number; he
     img.src = dataUrl;
   });
 }
+
+/** Бюджет передачи подложки в окно игрока по IPC (даунскейл копии). */
+const PLAYER_UNDERLAY_MAX_SIDE = 1600;
+const PLAYER_UNDERLAY_MAX_BYTES = 3 * 1024 * 1024;
+
+/**
+ * Подложка для окна игрока (итерация 17.1): растр с применённым туманом
+ * «ландшафт» (скрытое затемнено безвозвратно), даунскейл копии до лимита
+ * IPC. Оригинал подложки в проекте не трогаем.
+ */
+async function buildPlayerUnderlay(
+  map: MapNode,
+): Promise<import("../core/projection").PlayerUnderlay | null> {
+  const underlay = map.underlay;
+  if (!underlay) return null;
+  try {
+    const raster = await decodeImageDataUrl(underlay.dataUrl);
+    const data = new Uint8ClampedArray(raster.data);
+    // Туман категории «ландшафт»; топография/интерактивные на растр
+    // подложки не действуют.
+    applyFogToRaster({ width: raster.width, height: raster.height, data }, map.fog?.landscape ?? { inverted: false, tiles: [] });
+    const canvas = document.createElement("canvas");
+    let w = raster.width;
+    let h = raster.height;
+    const sideK = Math.min(1, PLAYER_UNDERLAY_MAX_SIDE / Math.max(w, h));
+    if (sideK < 1) {
+      w = Math.max(64, Math.floor(w * sideK));
+      h = Math.max(64, Math.floor(h * sideK));
+    }
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    const full = document.createElement("canvas");
+    full.width = raster.width;
+    full.height = raster.height;
+    full.getContext("2d")?.putImageData(new ImageData(data, raster.width, raster.height), 0, 0);
+    ctx.drawImage(full, 0, 0, w, h);
+    let dataUrl = canvas.toDataURL("image/png");
+    // Повторный даунскейл, если PNG всё ещё крупный (квадратичный рост байт).
+    while (dataUrlByteLength(dataUrl) > PLAYER_UNDERLAY_MAX_BYTES && w > 64) {
+      w = Math.max(64, Math.floor(w * 0.7));
+      h = Math.max(64, Math.floor(h * 0.7));
+      canvas.width = w;
+      canvas.height = h;
+      canvas.getContext("2d")?.drawImage(full, 0, 0, w, h);
+      dataUrl = canvas.toDataURL("image/png");
+    }
+    const worldHeight = (underlay.worldWidth * underlay.naturalHeight) / Math.max(1, underlay.naturalWidth);
+    return { dataUrl, x: underlay.x, y: underlay.y, worldWidth: underlay.worldWidth, worldHeight };
+  } catch {
+    return null; // растр недоступен — окно игрока живёт без подложки
+  }
+}
 import { deriveSeed } from "../core/generation/structure/rng";
-import {
-  countHiddenTiles,
-  emptyFog,
-  hideAllMask,
-  invertMask,
-  mapFogCategories,
-  maskForPolygon,
-  paintFogCircle,
-  revealAllMask,
-} from "../core/fog";
+import { applyFogToRaster, countHiddenTiles, emptyFog, hideAllMask, invertMask, mapFogCategories, maskForPolygon, paintFogCircle, revealAllMask } from "../core/fog";
 import {
   DEFAULT_MODEL_SETTINGS,
   ModelError,
@@ -212,6 +260,7 @@ const MODEL_SETTINGS_KEY = "mapgen-model-settings";
 const MINIMAP_KEY = "mapgen-minimap-visible";
 const UI_STATE_KEY = "mapgen-ui-state-v1";
 const IMAGE_SUFFIX_KEY = "mapgen-image-prompt-suffix";
+const IMAGE_STYLE_KEY = "mapgen-image-style";
 
 /** Технический суффикс промпта образов токенов (редактируемый, нейтральный). */
 export const DEFAULT_TOKEN_IMAGE_SUFFIX =
@@ -222,6 +271,14 @@ function loadImagePromptSuffix(): string {
     return localStorage.getItem(IMAGE_SUFFIX_KEY) || DEFAULT_TOKEN_IMAGE_SUFFIX;
   } catch {
     return DEFAULT_TOKEN_IMAGE_SUFFIX;
+  }
+}
+
+function loadImageStyle(): string {
+  try {
+    return localStorage.getItem(IMAGE_STYLE_KEY) || "";
+  } catch {
+    return "";
   }
 }
 
@@ -542,10 +599,23 @@ export interface AppState {
   setImageModelSettings: (patch: Partial<ImageModelSettings>) => void;
   checkImageModelConnection: () => Promise<void>;
   /** Генерация картинки локальной моделью и установка её подложкой карты. */
-  generateUnderlayFromModel: (mapId: MapId, prompt: string) => Promise<void>;
+  generateUnderlayFromModel: (
+    mapId: MapId,
+    prompt: string,
+    opts?: {
+      seed?: number;
+      style?: string;
+      controlNet?: { enabled: boolean; mode: "lineart" | "scribble"; weight: number; includeGrid?: boolean };
+    },
+  ) => Promise<void>;
+  /** Каркас карты для ControlNet (примитивы по легенде, без объектов). */
+  renderUnderlaySkeleton: (mapId: MapId, includeGrid: boolean) => Promise<{ dataUrl: string; base64: string } | null>;
   /** Редактируемый технический суффикс промпта (токены, итерация 16). */
   imagePromptSuffix: string;
   setImagePromptSuffix: (suffix: string) => void;
+  /** Свободный текст стиля генерации подложек (LoRA/суффикс, итерация 17.3). */
+  imageStyle: string;
+  setImageStyle: (style: string) => void;
 
   /* Туман войны (итерация 7) */
   fogRadius: number;
@@ -687,6 +757,8 @@ export interface AppState {
   bumpUnderlayVersion: () => void;
   setUnderlay: (mapId: MapId, underlay: UnderlaySettings | undefined) => void;
   updateUnderlayProps: (mapId: MapId, patch: import("../core/project").UnderlayPatch) => void;
+  /** Флаг «показывать подложку игрокам» (итерация 17.1). */
+  setUnderlayPlayerVisibleById: (mapId: MapId, playerVisible: boolean) => void;
   vectorizeUnderlay: (mapId: MapId) => Promise<void>;
 
   /* Окно игрока (итерация 8) */
@@ -1282,6 +1354,27 @@ export const useAppStore = create<AppState>()((set, get) => {
         },
         underlay ? "Подложка задана. Видна только вам — игроку не передаётся" : "Подложка удалена, примитивы сохранены",
       );
+    },
+
+    setUnderlayPlayerVisibleById: (mapId, playerVisible) => {
+      const { project } = get();
+      const map = project.maps[mapId];
+      if (!map?.underlay) return;
+      try {
+        apply(
+          setUnderlayPlayerVisible(project, mapId, playerVisible),
+          {
+            operationType: "underlay.playerVisible",
+            description: `Подложка карты «${map.name}» ${playerVisible ? "показывается игрокам" : "скрыта от игроков"}`,
+            mapId,
+          },
+          playerVisible
+            ? "Подложка передаётся игрокам с туманом «ландшафт». Раскрытие откроет участки растра"
+            : "Подложка скрыта от игроков",
+        );
+      } catch (e) {
+        set({ status: e instanceof Error ? e.message : "Не удалось изменить флаг подложки" });
+      }
     },
 
     updateUnderlayProps: (mapId, patch) => {
@@ -1948,6 +2041,16 @@ export const useAppStore = create<AppState>()((set, get) => {
     imageModelSettings: loadImageModelSettings(),
     imageModelStatus: loadImageModelSettings().enabled ? "unknown" : "off",
     imagePromptSuffix: loadImagePromptSuffix(),
+    imageStyle: loadImageStyle(),
+
+    setImageStyle: (style) => {
+      set({ imageStyle: style });
+      try {
+        localStorage.setItem(IMAGE_STYLE_KEY, style);
+      } catch {
+        // localStorage недоступен — стиль живёт в сессии.
+      }
+    },
 
     setImagePromptSuffix: (suffix) => {
       set({ imagePromptSuffix: suffix });
@@ -1984,7 +2087,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       }
     },
 
-    generateUnderlayFromModel: async (mapId, prompt) => {
+    generateUnderlayFromModel: async (mapId, prompt, genOpts) => {
       const { imageModelSettings } = get();
       if (!imageModelSettings.enabled) {
         set({ status: "Включите локальную модель генерации в настройках подложки" });
@@ -1993,11 +2096,47 @@ export const useAppStore = create<AppState>()((set, get) => {
       const map = get().project.maps[mapId];
       if (!map) return;
       set({ status: "Генерация изображения локальной моделью… (первый запуск может быть долгим)" });
+      const opts = { ...genOpts };
       try {
-        const image = await createImageAdapter(imageModelSettings).generate(prompt, {
-          width: 1024,
-          height: 768,
-        });
+        const adapter = createImageAdapter(imageModelSettings);
+        let image;
+        if (opts.controlNet?.enabled) {
+          // Каркас из набросков карты → img2img + ControlNet (17.2).
+          const skeleton = await get().renderUnderlaySkeleton(mapId, opts.controlNet.includeGrid === true);
+          if (!skeleton) {
+            set({ status: "Не удалось построить каркас из примитивов карты" });
+            return;
+          }
+          try {
+            image = await adapter.generateImg2Img(skeleton.base64, prompt, { width: 1024, height: 768 }, {
+              suffix: get().imagePromptSuffix,
+              style: opts.style,
+              seed: opts.seed,
+              controlNet: {
+                mode: opts.controlNet.mode,
+                weight: opts.controlNet.weight,
+                model: imageModelSettings.controlNetModel ?? "",
+              },
+            });
+          } catch (e) {
+            // Фолбэк: ControlNet/сервер недоступен — обычный txt2img (поведение 16).
+            set({
+              status: `${e instanceof Error ? e.message : "img2img недоступен"} — генерирую без каркаса (txt2img)`,
+            });
+            image = await adapter.generate(prompt, { width: 1024, height: 768 }, {
+              suffix: get().imagePromptSuffix,
+              style: opts.style,
+              seed: opts.seed,
+            });
+            get().pushToast("ControlNet недоступен — подложка сгенерирована без каркаса");
+          }
+        } else {
+          image = await adapter.generate(prompt, { width: 1024, height: 768 }, {
+            suffix: get().imagePromptSuffix,
+            style: opts.style,
+            seed: opts.seed,
+          });
+        }
         // Реальные размеры результата — из декодированной картинки.
         const raster = await decodeImageDataUrl(image.dataUrl);
         const ts = new Date().toISOString();
@@ -2014,8 +2153,40 @@ export const useAppStore = create<AppState>()((set, get) => {
           createdAt: ts,
           updatedAt: ts,
         });
+        set({
+          status:
+            `Подложка сгенерирована` +
+            (typeof opts.seed === "number" && opts.seed >= 0 ? `. Зерно: ${Math.round(opts.seed)} — вариант воспроизводим` : ""),
+        });
       } catch (e) {
         set({ status: e instanceof Error ? e.message : "Генерация не удалась" });
+      }
+    },
+
+    renderUnderlaySkeleton: async (mapId, includeGrid) => {
+      const { project } = get();
+      const map = project.maps[mapId];
+      if (!map) return null;
+      try {
+        // Каркас: примитивы по легенде; без маркеров/токенов/подложки/тумана.
+        const model = buildExportModel(map, project.legend, project.tokenStates ?? [], false);
+        const skeletonModel = {
+          ...model,
+          markers: [],
+          tokens: [],
+          underlay: undefined,
+          grid: includeGrid ? model.grid : undefined,
+        };
+        const bounds = exportBounds(map, { mode: "content" });
+        const res = exportResolution(bounds, 1);
+        const rendered = renderExportPng(skeletonModel, bounds, Math.min(res.width, 1024), Math.min(res.height, 768));
+        if (!rendered) return null;
+        return {
+          dataUrl: rendered.dataUrl,
+          base64: rendered.dataUrl.replace(/^data:image\/png;base64,/, ""),
+        };
+      } catch {
+        return null;
       }
     },
 
@@ -3346,24 +3517,31 @@ let playerFeedTimer: ReturnType<typeof setTimeout> | null = null;
 
 function emitPlayerFeed(immediate = false): void {
   const doEmit = () => {
-    const { project, activeMapId, generationViewport } = useAppStore.getState();
-    const map = project.maps[activeMapId];
-    if (!map) return;
-    // Проекция фильтруется ЗДЕСЬ, в основном процессе: в окно игрока
-    // не уходит ничего скрытого — ни геометрия, ни имена, ни заметки.
-    const payload: PlayerFeedPayload = {
-      mapId: map.id,
-      mapName: map.name,
-      projection: projectForPlayer(map, project.tokenStates),
-      legend: project.legend,
-      camera: generationViewport
-        ? {
-            centerX: generationViewport.centerX,
-            centerY: generationViewport.centerY,
-            zoom: generationViewport.zoom,
-          }
-        : { centerX: 0, centerY: 0, zoom: 1 },
-    };
+    void (async () => {
+      const { project, activeMapId, generationViewport } = useAppStore.getState();
+      const map = project.maps[activeMapId];
+      if (!map) return;
+      // Подложка для игрока (итерация 17.1): только при явно включённом
+      // флаге; растр уже затуманен мастером — скрытое не уходит в окно.
+      let playerUnderlay: import("../core/projection").PlayerUnderlay | undefined;
+      if (map.underlay?.playerVisible === true) {
+        playerUnderlay = (await buildPlayerUnderlay(map)) ?? undefined;
+      }
+      // Проекция фильтруется ЗДЕСЬ, в основном процессе: в окно игрока
+      // не уходит ничего скрытого — ни геометрия, ни имена, ни заметки.
+      const payload: PlayerFeedPayload = {
+        mapId: map.id,
+        mapName: map.name,
+        projection: projectForPlayer(map, project.tokenStates, { playerUnderlay }),
+        legend: project.legend,
+        camera: generationViewport
+          ? {
+              centerX: generationViewport.centerX,
+              centerY: generationViewport.centerY,
+              zoom: generationViewport.zoom,
+            }
+          : { centerX: 0, centerY: 0, zoom: 1 },
+      };
     // Доставку выполняет основной процесс Tauri (emit_all из Rust) —
     // надёжнее, чем emit из JS одного окна в другое.
     void invoke("player_feed_send", { payload })
@@ -3383,6 +3561,7 @@ function emitPlayerFeed(immediate = false): void {
           status: e instanceof Error ? e.message : "Не удалось отправить снимок окну игрока",
         });
       });
+    })();
   };
   if (immediate) {
     doEmit();

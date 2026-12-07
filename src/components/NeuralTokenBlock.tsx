@@ -43,7 +43,7 @@ export default function NeuralTokenBlock({
     setError(null);
     setPreview(null);
     try {
-      const image = await createImageAdapter(settings).generate(prompt, { width: 512, height: 512 }, suffix);
+      const image = await createImageAdapter(settings).generate(prompt, { width: 512, height: 512 }, { suffix, style: useAppStore.getState().imageStyle || undefined });
       // Постобработка: декод → обрезка полей → контроль 4 МБ (уменьшение).
       const raster = await decodeToRaster(image.dataUrl);
       const box = trimImageData({ width: raster.width, height: raster.height, data: raster.data });

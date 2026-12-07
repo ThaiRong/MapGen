@@ -85,6 +85,16 @@ export default function PlayerApp() {
     ctx.fillStyle = "#101116";
     ctx.fillRect(0, 0, w, h);
     const current = feedRef.current;
+    // Подложка игрока (итерация 17.1): растр уже затуманен мастером,
+    // рендерим под объектами.
+    if (current?.projection.underlay) {
+      const u = current.projection.underlay;
+      const img = getCachedImage(u.dataUrl, draw);
+      if (img) {
+        const a = toS({ x: u.x, y: u.y });
+        ctx.drawImage(img, a.x, a.y, u.worldWidth * view.zoom, u.worldHeight * view.zoom);
+      }
+    }
     if (!current) {
       ctx.fillStyle = "rgba(215, 217, 224, 0.4)";
       ctx.font = "14px system-ui, sans-serif";
