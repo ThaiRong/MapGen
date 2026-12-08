@@ -503,7 +503,7 @@ export interface AppState {
   clipboard: Primitive | null;
   /** Счётчик вставок: каждая следующая копия смещается дальше. */
   pasteCount: number;
-  /** Живой предпросмотр генерации (не пишется в проект и историю). */
+  /** Предпросмотр генерации — только по явной команде пользователя (не пишется в проект и историю). */
   generationPreview: {
     primitives: Primitive[];
     stats: {
@@ -1234,7 +1234,12 @@ export const useAppStore = create<AppState>()((set, get) => {
     })(),
 
     setRightTab: (tab) => {
-      set({ rightTab: tab, rightCollapsed: false });
+      set((s) => ({
+        rightTab: tab,
+        rightCollapsed: false,
+        // Фикс F4: уход с вкладки «Генерация» скрывает предпросмотр.
+        generationPreview: tab === "generation" ? s.generationPreview : null,
+      }));
       persistUi(get());
     },
     setRightWidth: (w) => {
@@ -1243,7 +1248,11 @@ export const useAppStore = create<AppState>()((set, get) => {
       persistUi(get());
     },
     toggleRightColumn: () => {
-      set({ rightCollapsed: !get().rightCollapsed });
+      set((s) => ({
+        rightCollapsed: !s.rightCollapsed,
+        // Фикс F4: сворачивание колонки скрывает предпросмотр.
+        generationPreview: s.rightCollapsed ? s.generationPreview : null,
+      }));
       persistUi(get());
     },
     setLeftTreeFraction: (f) => {

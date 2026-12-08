@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { analyzeStructureRegen, countReplaceableGenerated } from "../core/project";
 import { generate } from "../core/generation/generate";
 import { generateStructure } from "../core/generation/structure/generateStructure";
@@ -11,8 +11,6 @@ import type {
 import type { ModelMode, SpecSuggestion } from "../core/model/adapter";
 import { useAppStore } from "../state/store";
 import ConfirmDialog from "./ConfirmDialog";
-
-const PREVIEW_DEBOUNCE_MS = 150;
 
 function randomSeed(): string {
   // Вне ядра генерации Math.random допустим: это просто способ
@@ -260,8 +258,7 @@ function TerrainSection() {
   const [params, setParams] = useState<TerrainParams>(TERRAIN_DEFAULTS);
   const [terrainKindId, setTerrainKindId] = useState("");
   const [confirmApply, setConfirmApply] = useState<{ spec: GenerationSpec; replace: number } | null>(null);
-  const tokenRef = useRef(0);
-  const lastSpecJsonRef = useRef<string>("");
+  const [dirty, setDirty] = useState(false);
 
   const patch = (p: Partial<TerrainParams>) => setParams((prev) => ({ ...prev, ...p }));
 
@@ -358,36 +355,36 @@ function TerrainSection() {
     };
   };
 
+  // Фикс F4: предпросмотр НЕ пересчитывается автоматически — любое
+  // изменение входных данных только помечает его устаревшим.
   useEffect(() => {
+    setDirty(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params, viewport, boundsRect, project.legend]);
+
+  /** Явный пересчёт предпросмотра по кнопке — карта не изменяется. */
+  const runPreview = () => {
     const store = useAppStore.getState();
     const spec = buildSpec();
     if (!spec) {
-      store.setGenerationPreview(null);
+      setStatus("Сначала задайте рамку области генерации на холсте");
       return;
     }
-    const specJson = JSON.stringify(spec);
-    const token = ++tokenRef.current;
     store.setGenerationCalculating(true);
-    const timer = setTimeout(() => {
-      if (token !== tokenRef.current) return;
-      // Спека не изменилась — пересчёт не нужен (например, зум при
-      // фиксированной рамке области).
-      if (specJson === lastSpecJsonRef.current) {
-        store.setGenerationCalculating(false);
-        return;
-      }
-      const result = generate(spec, { preview: true });
-      lastSpecJsonRef.current = specJson;
-      store.setGenerationPreview({
-        primitives: result.primitives,
-        stats: result.stats,
-        warnings: result.warnings,
-      });
-      store.setGenerationCalculating(false);
-    }, PREVIEW_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params, viewport, boundsRect, project.legend]);
+    const result = generate(spec, { preview: true });
+    store.setGenerationPreview({
+      primitives: result.primitives,
+      stats: result.stats,
+      warnings: result.warnings,
+    });
+    store.setGenerationCalculating(false);
+    setDirty(false);
+  };
+
+  const hidePreview = () => {
+    useAppStore.getState().setGenerationPreview(null);
+    setDirty(false);
+  };
 
   const requestApply = () => {
     const spec = buildSpec();
@@ -480,7 +477,23 @@ function TerrainSection() {
         )}
       </div>
 
-      <PreviewStats preview={preview} calculating={calculating} />
+      <div className="gen-buttons">
+        <button
+          onClick={runPreview}
+          title="Рассчитать предпросмотр по текущим параметрам — карта не изменяется"
+        >
+          Предпросмотр
+        </button>
+        <button
+          disabled={!preview}
+          onClick={hidePreview}
+          title="Убрать предпросмотр с холста"
+        >
+          Скрыть предпросмотр
+        </button>
+      </div>
+
+      <PreviewStats preview={preview} calculating={calculating} stale={preview !== null && dirty} />
 
       <div className="gen-buttons">
         <button className="active" onClick={requestApply}>
@@ -586,8 +599,7 @@ function StructureSection() {
     mapsRemoved: number;
     mapsKept: number;
   } | null>(null);
-  const tokenRef = useRef(0);
-  const lastSpecJsonRef = useRef<string>("");
+  const [dirty, setDirty] = useState(false);
 
   const patch = (p: Partial<StructureParams>) => setParams((prev) => ({ ...prev, ...p }));
 
@@ -723,37 +735,37 @@ function StructureSection() {
     };
   };
 
+  // Фикс F4: предпросмотр НЕ пересчитывается автоматически — любое
+  // изменение входных данных только помечает его устаревшим.
   useEffect(() => {
+    setDirty(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params, boundsRect, viewport, project.legend]);
+
+  /** Явный пересчёт предпросмотра по кнопке — карта не изменяется. */
+  const runPreview = () => {
     const store = useAppStore.getState();
     const spec = buildSpec();
     if (!spec) {
-      store.setGenerationPreview(null);
+      setStatus("Сначала задайте область генерации рамкой на холсте");
       return;
     }
-    const specJson = JSON.stringify(spec);
-    const token = ++tokenRef.current;
     store.setGenerationCalculating(true);
-    const timer = setTimeout(() => {
-      if (token !== tokenRef.current) return;
-      // Спека не изменилась (например, движение зума при фиксированной
-      // области) — пересчёт не нужен, предпросмотр остаётся прежним.
-      if (specJson === lastSpecJsonRef.current) {
-        store.setGenerationCalculating(false);
-        return;
-      }
-      const result = generateStructure(spec, { preview: true });
-      lastSpecJsonRef.current = specJson;
-      store.setGenerationPreview({
-        primitives: result.primitives,
-        stats: result.stats,
-        warnings: result.warnings,
-        nested: result.nested,
-      });
-      store.setGenerationCalculating(false);
-    }, PREVIEW_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params, boundsRect, viewport, project.legend]);
+    const result = generateStructure(spec, { preview: true });
+    store.setGenerationPreview({
+      primitives: result.primitives,
+      stats: result.stats,
+      warnings: result.warnings,
+      nested: result.nested,
+    });
+    store.setGenerationCalculating(false);
+    setDirty(false);
+  };
+
+  const hidePreview = () => {
+    useAppStore.getState().setGenerationPreview(null);
+    setDirty(false);
+  };
 
   const requestApply = () => {
     const spec = buildSpec();
@@ -915,14 +927,31 @@ function StructureSection() {
         )}
       </div>
 
+      <div className="gen-buttons">
+        <button
+          onClick={runPreview}
+          title="Рассчитать предпросмотр по текущим параметрам — карта не изменяется"
+        >
+          Предпросмотр
+        </button>
+        <button
+          disabled={!preview}
+          onClick={hidePreview}
+          title="Убрать предпросмотр с холста"
+        >
+          Скрыть предпросмотр
+        </button>
+      </div>
+
       <PreviewStats
         preview={preview}
         calculating={calculating}
+        stale={preview !== null && dirty}
         nested
         emptyHint={
           params.boundsMode === "rect" && !boundsRect
-            ? "Задайте область генерации — предпросмотр появится автоматически"
-            : "Предпросмотр пуст: плотности в ноль?"
+            ? "Задайте область генерации рамкой и нажмите «Предпросмотр»"
+            : "Нажмите «Предпросмотр», чтобы увидеть результат на холсте"
         }
       />
 
@@ -1076,11 +1105,13 @@ function TypeSelect({
 function PreviewStats({
   preview,
   calculating,
+  stale = false,
   nested = false,
-  emptyHint = "Предпросмотр пуст: плотности в ноль?",
+  emptyHint = "Нажмите «Предпросмотр», чтобы увидеть результат на холсте",
 }: {
   preview: ReturnType<typeof useAppStore.getState>["generationPreview"];
   calculating: boolean;
+  stale?: boolean;
   nested?: boolean;
   emptyHint?: string;
 }) {
@@ -1089,11 +1120,16 @@ function PreviewStats({
       {calculating ? (
         <span>Расчёт…</span>
       ) : preview ? (
-        <span>
-          Областей: {preview.stats.areas} · Линий: {preview.stats.lines} · Точек: {preview.stats.points}
-          {nested && preview.stats.nested !== undefined ? ` · Вложенных: ${preview.stats.nested}` : ""}
-          {preview.stats.labels > 0 ? ` · Подписей: ${preview.stats.labels}` : ""} · Вершин: {preview.stats.vertices}
-        </span>
+        <>
+          <span>
+            Областей: {preview.stats.areas} · Линий: {preview.stats.lines} · Точек: {preview.stats.points}
+            {nested && preview.stats.nested !== undefined ? ` · Вложенных: ${preview.stats.nested}` : ""}
+            {preview.stats.labels > 0 ? ` · Подписей: ${preview.stats.labels}` : ""} · Вершин: {preview.stats.vertices}
+          </span>
+          {stale && (
+            <div className="hint">Параметры изменены — обновите предпросмотр</div>
+          )}
+        </>
       ) : (
         <span>{emptyHint}</span>
       )}

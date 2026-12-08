@@ -76,7 +76,21 @@ export const DEFAULT_IMAGE_MODEL_SETTINGS: ImageModelSettings = {
   host: "http://127.0.0.1:7860",
 };
 
-export function loadImageModelSettings(storage: Pick<Storage, "getItem"> = localStorage): ImageModelSettings {
+/**
+ * Безопасный дефолт хранилища: в браузере — localStorage, в Node
+ * (смоук-тесты ядра) — заглушка. Дефолтный параметр вычисляется до
+ * входа в функцию, поэтому прямое `= localStorage` роняет тесты
+ * ReferenceError'ом — такой дефект был в итерации 17.
+ */
+function defaultReadStorage(): Pick<Storage, "getItem"> {
+  return typeof localStorage === "undefined" ? { getItem: () => null } : localStorage;
+}
+
+function defaultWriteStorage(): Pick<Storage, "setItem"> {
+  return typeof localStorage === "undefined" ? { setItem: () => undefined } : localStorage;
+}
+
+export function loadImageModelSettings(storage: Pick<Storage, "getItem"> = defaultReadStorage()): ImageModelSettings {
   try {
     const raw = storage.getItem("mapgen-image-model-settings");
     if (!raw) return { ...DEFAULT_IMAGE_MODEL_SETTINGS };
@@ -93,7 +107,7 @@ export function loadImageModelSettings(storage: Pick<Storage, "getItem"> = local
 
 export function saveImageModelSettings(
   settings: ImageModelSettings,
-  storage: Pick<Storage, "setItem"> = localStorage,
+  storage: Pick<Storage, "setItem"> = defaultWriteStorage(),
 ): void {
   try {
     storage.setItem("mapgen-image-model-settings", JSON.stringify(settings));
