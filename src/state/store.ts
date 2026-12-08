@@ -59,6 +59,7 @@ import {
   setMapFog,
   setMapGrid,
   setMapScale,
+  setMapPhysicalSize,
   setMapUnderlay,
   setUnderlayPlayerVisible,
   underlayWorldSize,
@@ -77,6 +78,7 @@ import {
   type LegendTypePatch,
   type PrimitivePatch,
 } from "../core/project";
+import { mapUnitsPerWorld } from "../core/physicalSize";
 import {
   createHistory,
   jumpTo,
@@ -803,6 +805,7 @@ export interface AppState {
   restoreMarkerFromHistory: (entryId: string) => void;
   deleteMapById: (mapId: MapId) => void;
   setScale: (mapId: MapId, scale: MapScale | undefined) => void;
+  setPhysicalSize: (mapId: MapId, physicalSize: import("../core/types").PhysicalMapSize | undefined) => void;
   setView: (mapId: MapId, view: MapView) => void;
   renameProjectTitle: (title: string) => void;
   undoChange: () => void;
@@ -1078,8 +1081,10 @@ export const useAppStore = create<AppState>()((set, get) => {
 
     setBattleMode: (mode) => {
       const { project, activeMapId } = get();
-      const unitsPerCell = project.maps[activeMapId]?.scale?.unitsPerCell;
-      const baseWorld = 2000 / (unitsPerCell && unitsPerCell > 0 ? unitsPerCell : 1);
+      const map = project.maps[activeMapId];
+      // Фикс F6: единый пересчёт (размер карты важнее поля масштаба).
+      const upw = map ? mapUnitsPerWorld(map) : undefined;
+      const baseWorld = 2000 / (upw && upw > 0 ? upw : 1);
       set({
         battleMode: mode,
         battleGen: {
@@ -3315,6 +3320,21 @@ export const useAppStore = create<AppState>()((set, get) => {
           mapId,
         },
         "Масштаб обновлён",
+      );
+    },
+
+    setPhysicalSize: (mapId, physicalSize) => {
+      const { project } = get();
+      const map = project.maps[mapId];
+      if (!map) return;
+      apply(
+        setMapPhysicalSize(project, mapId, physicalSize),
+        {
+          operationType: "map.physicalSize",
+          description: `Размер карты «${map.name}» обновлён`,
+          mapId,
+        },
+        "Размер карты обновлён",
       );
     },
 

@@ -13,6 +13,7 @@ import { drawIcon } from "../core/icons";
 import { type TokenEntity } from "../core/tokens";
 import { contentBBox } from "../core/exportArea";
 import { scaleBarValue } from "../core/scaleBar";
+import { displayScale, mapUnitsPerWorld, mapUnitLabel, physicalRectLabel } from "../core/physicalSize";
 import {
   MINIMAP_H,
   MINIMAP_MARGIN,
@@ -879,13 +880,13 @@ export default function CanvasView() {
             ctx.lineTo(b.x, b.y);
             ctx.stroke();
             const segLen = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-            const label = formatRulerLength(segLen, map.grid, map.scale);
+            const label = formatRulerLength(segLen, map.grid, displayScale(map));
             ctx.fillText(label, (a.x + b.x) / 2, (a.y + b.y) / 2 - 6);
           }
           // Итоговая длина у последней точки.
           const total = pathLength(pts);
           const last = screen[screen.length - 1];
-          const totalLabel = `Σ ${formatRulerLength(total, map.grid, map.scale)}`;
+          const totalLabel = `Σ ${formatRulerLength(total, map.grid, displayScale(map))}`;
           const tw = ctx.measureText(totalLabel).width;
           ctx.fillStyle = "rgba(13, 14, 18, 0.85)";
           ctx.fillRect(last.x - tw / 2 - 5, last.y + 8, tw + 10, 18);
@@ -1061,11 +1062,9 @@ export default function CanvasView() {
         };
         const a = toS({ x: r.x, y: r.y });
         const b = toS({ x: r.x + r.w, y: r.y + r.h });
-        const unitsPerCell = map.scale?.unitsPerCell;
         const label =
-          unitsPerCell && unitsPerCell > 0
-            ? `${Math.round((r.w * unitsPerCell) / 100) / 10}×${Math.round((r.h * unitsPerCell) / 100) / 10} км`
-            : `${Math.round(r.w)}×${Math.round(r.h)} ед`;
+          physicalRectLabel({ width: r.w, height: r.h }, mapUnitsPerWorld(map), mapUnitLabel(map)) ??
+          `${Math.round(r.w)}×${Math.round(r.h)} ед`;
         ctx.save();
         ctx.strokeStyle = "#7fc46b";
         ctx.fillStyle = "rgba(127, 196, 107, 0.07)";
@@ -1134,8 +1133,8 @@ export default function CanvasView() {
       const sb = scaleBarValue(
         120,
         view.zoom,
-        map.scale?.enabled ? map.scale.unitsPerCell : undefined,
-        map.scale?.unitLabel,
+        mapUnitsPerWorld(map),
+        mapUnitLabel(map),
       );
       const sbLen = sb.worldLength * view.zoom;
       const sbX = 16;

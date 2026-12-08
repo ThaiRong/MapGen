@@ -10,7 +10,19 @@ import type {
 } from "../core/types";
 import type { ModelMode, SpecSuggestion } from "../core/model/adapter";
 import { useAppStore } from "../state/store";
+import { mapUnitsPerWorld, mapUnitLabel, physicalRectLabel } from "../core/physicalSize";
 import ConfirmDialog from "./ConfirmDialog";
+
+/** Фикс F6: физический размер области генерации по масштабу карты. */
+function BoundsPhysicalNote({ bounds }: { bounds: { width: number; height: number } | null }) {
+  const label = useAppStore((s) => {
+    const m = s.project.maps[s.activeMapId];
+    if (!m || !bounds) return null;
+    return physicalRectLabel(bounds, mapUnitsPerWorld(m), mapUnitLabel(m));
+  });
+  if (!label) return null;
+  return <div className="hint">Участок ≈ {label} (по масштабу карты)</div>;
+}
 
 function randomSeed(): string {
   // Вне ядра генерации Math.random допустим: это просто способ
@@ -475,6 +487,18 @@ function TerrainSection() {
               : "Задать рамкой на холсте"}
           </button>
         )}
+        <BoundsPhysicalNote
+          bounds={
+            params.boundsMode === "rect"
+              ? boundsRect
+              : viewport
+                ? {
+                    width: (viewport.w / viewport.zoom) * (params.boundsMode === "whole" ? 1.6 : 1),
+                    height: (viewport.h / viewport.zoom) * (params.boundsMode === "whole" ? 1.6 : 1),
+                  }
+                : { width: 1200, height: 900 }
+          }
+        />
       </div>
 
       <div className="gen-buttons">
@@ -925,6 +949,18 @@ function StructureSection() {
         {params.boundsMode === "rect" && boundsRect && (
           <div className="hint">Область зафиксирована: zoom/pan предпросмотр не меняют.</div>
         )}
+        <BoundsPhysicalNote
+          bounds={
+            params.boundsMode === "rect"
+              ? boundsRect
+              : viewport
+                ? {
+                    width: (viewport.w / viewport.zoom) * 1.2,
+                    height: (viewport.h / viewport.zoom) * 1.2,
+                  }
+                : { width: 1200, height: 900 }
+          }
+        />
       </div>
 
       <div className="gen-buttons">

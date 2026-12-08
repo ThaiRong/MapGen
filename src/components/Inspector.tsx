@@ -1,8 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { countChildren, fitUnderlayRect, legendTypeById, underlayWorldSize } from "../core/project";
 import { contentBBox } from "../core/exportArea";
+import {
+  fmtPhysical,
+  mapUnitsPerCell,
+  mapUnitLabel,
+  physicalSizeConflictsScale,
+  physicalUnitsPerWorld,
+  scaleFromPhysicalSize,
+} from "../core/physicalSize";
 import { catalogIcons, GLYPH_NAMES, MOUNT_NAMES } from "../core/icons";
-import type { GridSettings, LegendShape, MapScale } from "../core/types";
+import type { GridSettings, LegendShape, MapScale, PhysicalMapSize } from "../core/types";
 import { dataUrlByteLength } from "../core/tokens";
 import {
   useAppStore,
@@ -108,11 +116,16 @@ function MapInspector() {
   const project = useAppStore((s) => s.project);
   const renameMapById = useAppStore((s) => s.renameMapById);
   const setScale = useAppStore((s) => s.setScale);
+  const setPhysicalSize = useAppStore((s) => s.setPhysicalSize);
 
   const [scaleEnabled, setScaleEnabled] = useState(false);
   const [units, setUnits] = useState("");
   const [unitLabel, setUnitLabel] = useState("");
   const [unitsPerCell, setUnitsPerCell] = useState("");
+  const [physEnabled, setPhysEnabled] = useState(false);
+  const [physWidth, setPhysWidth] = useState("");
+  const [physHeight, setPhysHeight] = useState("");
+  const [physLabel, setPhysLabel] = useState("");
 
   useEffect(() => {
     setScaleEnabled(map?.scale?.enabled ?? false);
@@ -121,7 +134,11 @@ function MapInspector() {
     );
     setUnitLabel(map?.scale?.unitLabel ?? "");
     setUnitsPerCell(map?.scale?.unitsPerCell !== undefined ? String(map.scale.unitsPerCell) : "");
-  }, [map?.id, map?.scale]);
+    setPhysEnabled(map?.physicalSize !== undefined);
+    setPhysWidth(map?.physicalSize !== undefined ? String(map.physicalSize.width) : "");
+    setPhysHeight(map?.physicalSize !== undefined ? String(map.physicalSize.height) : "");
+    setPhysLabel(map?.physicalSize?.unitLabel ?? "");
+  }, [map?.id, map?.scale, map?.physicalSize]);
 
   if (!map) return null;
 
@@ -141,6 +158,41 @@ function MapInspector() {
       unitsPerCell: Number.isFinite(perCell) && perCell > 0 ? perCell : undefined,
     };
     setScale(map.id, scale);
+  };
+
+  // Фикс F6: физический размер карты. Мировой охват при первой установке —
+  // по содержимому карты, иначе текущий вид, иначе дефолт; дальнейшие правки
+  // охват не трогают (он уже привязан).
+  const commitPhysicalSize = (enabled: boolean, w: string, h: string, label: string) => {
+    if (!enabled) {
+      setPhysicalSize(map.id, undefined);
+      return;
+    }
+    const wn = Number(w);
+    const hn = Number(h);
+    if (!Number.isFinite(wn) || wn <= 0 || !Number.isFinite(hn) || hn <= 0) return;
+    const existing = map.physicalSize;
+    let world: { worldWidth: number; worldHeight: number };
+    if (existing) {
+      world = { worldWidth: existing.worldWidth, worldHeight: existing.worldHeight };
+    } else {
+      const bbox = contentBBox(map);
+      const view = useAppStore.getState().generationViewport;
+      world =
+        bbox !== null
+          ? { worldWidth: bbox.width, worldHeight: bbox.height }
+          : view && view.zoom > 0
+            ? { worldWidth: view.w / view.zoom, worldHeight: view.h / view.zoom }
+            : { worldWidth: 1200, worldHeight: 900 };
+    }
+    const ps: PhysicalMapSize = {
+      width: wn,
+      height: hn,
+      ...(label.trim() ? { unitLabel: label.trim() } : null),
+      worldWidth: Math.max(1, Math.round(world.worldWidth)),
+      worldHeight: Math.max(1, Math.round(world.worldHeight)),
+    };
+    setPhysicalSize(map.id, ps);
   };
 
   return (
@@ -175,7 +227,98 @@ function MapInspector() {
         <div className="value">{map.entities.length}</div>
       </div>
 
-      <h2>Масштаб</h2>
+      <h2>Размер и масштаб</h2>
+      <div className="field">
+        <label>
+          <input
+            type="checkbox"
+            checked={physEnabled}
+            onChange={(e) => {
+              setPhysEnabled(e.target.checked);
+              commitPhysicalSize(e.target.checked, physWidth, physHeight, physLabel);
+            }}
+          />{" "}
+          Задать размер карты
+        </label>
+      </div>
+      {physEnabled && (
+        <>
+          <div className="field">
+            <label>Размер карты (ширина × высота)</label>
+            <div className="row">
+              <input
+                type="number"
+                min={0}
+                value={physWidth}
+                placeholder="20"
+                title="Ширина"
+                onChange={(e) => setPhysWidth(e.target.value)}
+                onBlur={() => commitPhysicalSize(true, physWidth, physHeight, physLabel)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                }}
+              />
+              <input
+                type="number"
+                min={0}
+                value={physHeight}
+                placeholder="20"
+                title="Высота"
+                onChange={(e) => setPhysHeight(e.target.value)}
+                onBlur={() => commitPhysicalSize(true, physWidth, physHeight, physLabel)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                }}
+              />
+            </div>
+          </div>
+          <div className="field">
+            <label>Единицы (км, м, мили, сектора…)</label>
+            <input
+              type="text"
+              value={physLabel}
+              placeholder="км"
+              onChange={(e) => setPhysLabel(e.target.value)}
+              onBlur={() => commitPhysicalSize(true, physWidth, physHeight, physLabel)}
+            />
+          </div>
+          {map.physicalSize && (
+            <>
+              <div className="hint">
+                Охват {fmtPhysical(map.physicalSize.worldWidth)}×
+                {fmtPhysical(map.physicalSize.worldHeight)} усл. ед.; 1 усл. ед. ={" "}
+                {fmtPhysical(physicalUnitsPerWorld(map.physicalSize))} {mapUnitLabel(map)}.
+              </div>
+              {map.grid?.enabled && (
+                <div className="hint">
+                  Клетка = {fmtPhysical(physicalUnitsPerWorld(map.physicalSize) * map.grid.size)}{" "}
+                  {mapUnitLabel(map)}; всего{" "}
+                  {fmtPhysical(map.physicalSize.worldWidth / map.grid.size)}×
+                  {fmtPhysical(map.physicalSize.worldHeight / map.grid.size)} клеток при текущей
+                  сетке.
+                </div>
+              )}
+              {physicalSizeConflictsScale(map) && (
+                <div className="hint">
+                  Размер карты не совпадает с заданным ниже масштабом — пересчитайте масштаб из
+                  размера или скорректируйте вручную.
+                </div>
+              )}
+              <div className="buttons">
+                <button
+                  title="Масштаб (единицы на условную единицу и на клетку) будет вычислен из размера карты"
+                  onClick={() => {
+                    const ps = map.physicalSize;
+                    if (ps) setScale(map.id, scaleFromPhysicalSize(ps, map.grid));
+                  }}
+                >
+                  Пересчитать масштаб из размера
+                </button>
+              </div>
+            </>
+          )}
+        </>
+      )}
       <div className="field">
         <label>
           <input
@@ -186,7 +329,7 @@ function MapInspector() {
               commitScale(e.target.checked, units, unitLabel, unitsPerCell);
             }}
           />{" "}
-          Задать масштаб
+          Задать масштаб вручную
         </label>
       </div>
       {scaleEnabled && (
@@ -237,6 +380,13 @@ function MapInspector() {
 
 function GridSection({ mapId, grid }: { mapId: string; grid: GridSettings | undefined }) {
   const setGrid = useAppStore((s) => s.setGrid);
+  // Фикс F6: физический размер клетки из размера карты/масштаба.
+  const cellPhysNote = useAppStore((s) => {
+    const m = s.project.maps[mapId];
+    if (!m) return null;
+    const upc = mapUnitsPerCell(m);
+    return upc !== undefined ? `1 клетка = ${fmtPhysical(upc)} ${mapUnitLabel(m)}` : null;
+  });
   const [enabled, setEnabled] = useState(grid?.enabled ?? false);
   const [type, setType] = useState<GridSettings["type"]>(grid?.type ?? "square");
   const [size, setSize] = useState(grid?.size !== undefined ? String(grid.size) : "50");
@@ -312,6 +462,7 @@ function GridSection({ mapId, grid }: { mapId: string; grid: GridSettings | unde
               onBlur={() => commit({})}
             />
           </div>
+          {cellPhysNote && <div className="hint">{cellPhysNote} (по масштабу карты)</div>}
           <div className="field">
             <label>Цвет линий</label>
             <input

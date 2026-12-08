@@ -1,5 +1,6 @@
 import { useAppStore } from "../state/store";
 import { formatCoords } from "../core/scaleBar";
+import { mapUnitsPerWorld, mapUnitLabel } from "../core/physicalSize";
 
 export default function StatusBar() {
   const status = useAppStore((s) => s.status);
@@ -18,8 +19,8 @@ export default function StatusBar() {
     return formatCoords(
       s.cursor,
       map?.grid?.enabled ? { enabled: true, size: map.grid.size } : undefined,
-      map?.scale?.enabled ? map.scale.unitsPerCell : undefined,
-      map?.scale?.unitLabel,
+      map ? mapUnitsPerWorld(map) : undefined,
+      map ? mapUnitLabel(map) : undefined,
     );
   });
 

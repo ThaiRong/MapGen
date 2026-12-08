@@ -41,6 +41,7 @@ import {
   movePrimitiveVertex,
   insertPrimitiveVertex,
   setMapScale,
+  setMapPhysicalSize,
   setMapGrid,
   countRegionContents,
   convertRegionToBattleMap,
@@ -153,6 +154,21 @@ import {
   MAX_EXPORT_SIDE_PX,
 } from "../src/core/exportArea";
 import { formatCoords, scaleBarValue } from "../src/core/scaleBar";
+import {
+  displayScale,
+  fmtPhysical,
+  formatPhysicalLength,
+  inheritPhysicalSize,
+  mapUnitsPerCell,
+  mapUnitsPerWorld,
+  mapUnitLabel,
+  physicalRectLabel,
+  physicalSizeConflictsScale,
+  physicalUnitsPerWorld,
+  scaleFromPhysicalSize,
+  tryValidatePhysicalSize,
+  unitsPerWorldOf,
+} from "../src/core/physicalSize";
 import {
   miniToWorld,
   minimapTransform,
@@ -2699,5 +2715,85 @@ assert(
 const pf5c = updateMapUnderlay(pf5b, pf5b.rootMapId, { worldHeight: 500 });
 const bbF5 = contentBBox(pf5c.maps[pf5c.rootMapId])!;
 assert(bbF5.width === 800 && bbF5.height === 500 && bbF5.x === -400 && bbF5.y === -300, "F5: bbox использует явную высоту");
+
+/* ---------- Фикс F6: размер карты и масштаб ---------- */
+
+// 66.1 Валидация размера: валидный/битый/отсутствующий
+const psValidF6 = tryValidatePhysicalSize({ width: 20, height: 20, unitLabel: "км", worldWidth: 800, worldHeight: 800 });
+assert(psValidF6 !== undefined && psValidF6.width === 20 && psValidF6.unitLabel === "км", "F6: валидный размер переживает загрузку");
+assert(tryValidatePhysicalSize({ width: "мусор", height: 20, worldWidth: 800, worldHeight: 800 }) === undefined, "F6: битый размер отбрасывается");
+assert(tryValidatePhysicalSize(undefined) === undefined && tryValidatePhysicalSize({}) === undefined, "F6: отсутствующий/пустой размер отбрасывается");
+// 66.2 Пересчёт размер ↔ масштаб (оба направления)
+const psF6 = tryValidatePhysicalSize({ width: 20000, height: 20000, unitLabel: "м", worldWidth: 1000, worldHeight: 1000 })!;
+assert(physicalUnitsPerWorld(psF6) === 20, "F6: 20000 м / 1000 усл. ед. = 20 м на усл. ед.");
+const gridF6 = { enabled: true, type: "square" as const, size: 50, color: "#fff", opacity: 0.5, showCoords: false, snap: false };
+const scaleFromPs = scaleFromPhysicalSize(psF6, gridF6);
+assert(scaleFromPs.enabled && scaleFromPs.unitsPerWorldUnit === 20 && scaleFromPs.unitsPerCell === 1000 && scaleFromPs.unitLabel === "м", "F6: масштаб из размера — на усл. ед. и на клетку");
+assert(unitsPerWorldOf(scaleFromPs, gridF6) === 20, "F6: обратный пересчёт совпадает");
+assert(unitsPerWorldOf({ enabled: true, unitsPerCell: 100 }, gridF6) === 2, "F6: unitsPerCell конвертируется через сетку");
+assert(unitsPerWorldOf({ enabled: true, unitsPerCell: 100 }, undefined) === undefined, "F6: unitsPerCell без сетки не конвертируется");
+assert(unitsPerWorldOf({ enabled: true, unitsPerWorldUnit: 7, unitsPerCell: 100 }, gridF6) === 7, "F6: unitsPerWorldUnit приоритетнее");
+// 66.3 displayScale: размер карты важнее поля масштаба; клетка через сетку
+let pf6 = createProject("F6 размер");
+pf6 = setMapPhysicalSize(pf6, pf6.rootMapId, psF6);
+pf6 = setMapScale(pf6, pf6.rootMapId, { enabled: true, unitsPerWorldUnit: 5, unitLabel: "м" });
+assert(mapUnitsPerWorld(pf6.maps[pf6.rootMapId]) === 20, "F6: displayScale берёт размер карты");
+assert(displayScale(pf6.maps[pf6.rootMapId])?.unitsPerWorldUnit === 20, "F6: эффективный масштаб из размера");
+assert(mapUnitsPerCell(pf6.maps[pf6.rootMapId]) === undefined, "F6: без сетки клеточный размер не вычисляется");
+const pf6g = setMapGrid(pf6, pf6.rootMapId, gridF6);
+assert(mapUnitsPerCell(pf6g.maps[pf6g.rootMapId]) === 1000, "F6: клетка 50 усл. ед. = 1000 м");
+assert(mapUnitLabel(pf6g.maps[pf6g.rootMapId]) === "м", "F6: метка единицы из размера карты");
+assert(physicalSizeConflictsScale(pf6g.maps[pf6g.rootMapId]) === true, "F6: конфликт размера и масштаба обнаружен");
+const pf6sync = setMapScale(pf6g, pf6g.rootMapId, scaleFromPhysicalSize(psF6, gridF6));
+assert(physicalSizeConflictsScale(pf6sync.maps[pf6sync.rootMapId]) === false, "F6: после пересчёта конфликт снят");
+// Удаление размера
+pf6 = setMapPhysicalSize(pf6, pf6.rootMapId, undefined);
+assert(pf6.maps[pf6.rootMapId].physicalSize === undefined, "F6: размер снимается (undefined)");
+// 66.4 Сериализация и миграция
+const roundF6 = deserializeProject(serializeProject(pf6g));
+assert(roundF6.maps[roundF6.rootMapId].physicalSize?.width === 20000 && roundF6.maps[roundF6.rootMapId].physicalSize?.worldWidth === 1000, "F6: размер переживает сохранение");
+const legacyF6 = deserializeProject(serializeProject(createProject("Старый без размера")));
+assert(legacyF6.maps[legacyF6.rootMapId].physicalSize === undefined, "F6: старый проект без размера открывается");
+// 66.5 Наследование размера дочерними картами при генерации структуры
+const inhF6 = inheritPhysicalSize({ width: 20, height: 10, unitLabel: "км", worldWidth: 1000, worldHeight: 500 }, { x: 0, y: 0, width: 600, height: 400 });
+assert(inhF6.width === 12 && inhF6.height === 8 && inhF6.worldWidth === 600 && inhF6.worldHeight === 400 && inhF6.unitLabel === "км", "F6: наследование размера пропорционально области");
+let pf6s = createProject("F6 структуры");
+pf6s = setMapPhysicalSize(pf6s, pf6s.rootMapId, { width: 20, height: 10, unitLabel: "км", worldWidth: 1000, worldHeight: 500 });
+const f6Struct = {
+  ...structureSpec({ seed: "f6-struct", bounds: { x: 0, y: 0, width: 600, height: 400 }, nestedCount: 2 }),
+  typeMapping: {
+    area: pf6s.legend.find((t) => t.shape === "area")!.id,
+    line: pf6s.legend.find((t) => t.shape === "line")!.id,
+    point: pf6s.legend.find((t) => t.shape === "point")!.id,
+    label: pf6s.legend.find((t) => t.shape === "label")!.id,
+  },
+} as Parameters<typeof generateStructure>[0];
+const f6Apply = applyStructureToMap(pf6s, pf6s.rootMapId, f6Struct);
+assert(f6Apply.mapsCreated === 2, "F6: вложенные карты созданы");
+const f6Child = f6Apply.project.maps[f6Apply.project.maps[pf6s.rootMapId].entities[0].targetMapId];
+assert(f6Child.physicalSize?.width === 12 && f6Child.physicalSize?.height === 8 && f6Child.physicalSize?.worldWidth === 600, "F6: дочерняя карта наследует размер пропорционально области генерации");
+// 66.6 Наследование размера при конвертации региона в сцену
+let pf6b = createProject("F6 сцена");
+pf6b = setMapPhysicalSize(pf6b, pf6b.rootMapId, { width: 20000, height: 20000, unitLabel: "м", worldWidth: 1000, worldHeight: 1000 });
+const convF6 = convertRegionToBattleMap(pf6b, pf6b.rootMapId, { x: 0, y: 0, width: 100, height: 50 });
+const sceneMapF6 = convF6.project.maps[convF6.mapId];
+assert(sceneMapF6.physicalSize?.width === 2000 && sceneMapF6.physicalSize?.height === 1000 && sceneMapF6.physicalSize?.worldWidth === 100, "F6: сцена наследует размер региона (2×1 км)");
+// 66.7 Предупреждение поля боя через единый пересчёт (размер карты)
+const bfWarnF6 = battleSizeWarning(
+  { center: { x: 0, y: 0 }, size: { width: 200, height: 200 }, targetUnitsPerCell: 20, seed: "s", detail: 0.5, typeMapping: { area: "", line: "", point: "" } },
+  mapUnitsPerWorld(pf6b.maps[pf6b.rootMapId]),
+);
+assert(bfWarnF6 !== null, "F6: 200×200 усл. ед. при 20 м/усл. ед. = 4 км — предупреждение 2×2 км");
+const bfOkF6 = battleSizeWarning(
+  { center: { x: 0, y: 0 }, size: { width: 100, height: 100 }, targetUnitsPerCell: 20, seed: "s", detail: 0.5, typeMapping: { area: "", line: "", point: "" } },
+  mapUnitsPerWorld(pf6b.maps[pf6b.rootMapId]),
+);
+assert(bfOkF6 === null, "F6: 100×100 усл. ед. = 2 км — без предупреждения");
+// 66.8 Физический размер области генерации в подпись
+assert(physicalRectLabel({ width: 900, height: 600 }, 20, "м") === "18×12 км", "F6: подпись участка 18×12 км");
+assert(physicalRectLabel({ width: 30, height: 20 }, 1, "км") === "30×20 км", "F6: подпись участка в км");
+assert(physicalRectLabel({ width: 10, height: 10 }, undefined, "км") === null, "F6: без масштаба подписи нет");
+assert(formatPhysicalLength(150, 20, "м") === "3 км", "F6: метры ≥1000 превращаются в км");
+assert(fmtPhysical(3) === "3" && fmtPhysical(2.26) === "2.3", "F6: округление подписей до десятой");
 
 console.log(`\nВсе ${passed} проверок пройдены`);

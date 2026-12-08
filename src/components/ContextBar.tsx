@@ -1,4 +1,5 @@
 import { formatRulerLength, pathLength } from "../core/grid";
+import { displayScale, formatPhysicalLength, mapUnitsPerWorld, mapUnitLabel } from "../core/physicalSize";
 import { useAppStore } from "../state/store";
 
 /**
@@ -17,11 +18,9 @@ export default function ContextBar() {
   const map = useAppStore((s) => s.project.maps[s.activeMapId]);
 
   if (!map) return null;
-  const unitsPerCell = map.scale?.unitsPerCell;
+  const upw = mapUnitsPerWorld(map);
   const toKm = (worldUnits: number) =>
-    unitsPerCell && unitsPerCell > 0
-      ? `${Math.round((worldUnits * unitsPerCell) / 100) / 10} км`
-      : `${worldUnits} ед`;
+    upw && upw > 0 ? formatPhysicalLength(worldUnits, upw, mapUnitLabel(map)) : `${worldUnits} ед`;
 
   let text: string;
   switch (tool) {
@@ -38,7 +37,7 @@ export default function ContextBar() {
       const total = pathLength(rulerPoints);
       text =
         rulerPoints.length > 0
-          ? `Рулетка: Σ ${formatRulerLength(total, map.grid, map.scale)} · Esc — очистить`
+          ? `Рулетка: Σ ${formatRulerLength(total, map.grid, displayScale(map))} · Esc — очистить`
           : "Рулетка: клики ставят точки измерения";
       break;
     }

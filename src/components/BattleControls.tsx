@@ -1,4 +1,5 @@
 import { useAppStore } from "../state/store";
+import { formatPhysicalLength, mapUnitsPerWorld, mapUnitLabel } from "../core/physicalSize";
 
 /**
  * Параметры инструмента «Баттл» (итерация 12): два режима —
@@ -15,12 +16,17 @@ export default function BattleControls() {
   const cancelBattleGenerate = useAppStore((s) => s.cancelBattleGenerate);
   const legend = useAppStore((s) => s.project.legend);
   const mapName = useAppStore((s) => s.project.maps[s.activeMapId]?.name ?? "");
-  const unitsPerCell = useAppStore((s) => s.project.maps[s.activeMapId]?.scale?.unitsPerCell);
+  const upw = useAppStore((s) => {
+    const m = s.project.maps[s.activeMapId];
+    return m ? mapUnitsPerWorld(m) : undefined;
+  });
+  const unitLabel = useAppStore((s) => {
+    const m = s.project.maps[s.activeMapId];
+    return m ? mapUnitLabel(m) : "ед";
+  });
 
   const toKm = (worldUnits: number) =>
-    unitsPerCell && unitsPerCell > 0
-      ? `${Math.round((worldUnits * unitsPerCell) / 100) / 10} км`
-      : `${worldUnits} ед`;
+    upw && upw > 0 ? formatPhysicalLength(worldUnits, upw, unitLabel) : `${worldUnits} ед`;
 
   const typesFor = (shape: "area" | "line" | "point") =>
     legend.filter((t) => t.shape === shape);

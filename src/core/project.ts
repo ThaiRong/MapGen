@@ -15,6 +15,7 @@ import {
   type MapNode,
   type MapScale,
   type MapView,
+  type PhysicalMapSize,
   type PointPrimitive,
   type UnderlaySettings,
   type Primitive,
@@ -23,6 +24,7 @@ import {
   type Rect,
   type Vec2,
 } from "./types";
+import { inheritPhysicalSize, tryValidatePhysicalSize } from "./physicalSize";
 import { generate } from "./generation/generate";
 import { generateBattleField } from "./generation/battleDetail";
 import { hashSeed } from "./generation/rng";
@@ -443,6 +445,20 @@ export function setMapScale(
   });
 }
 
+/** Установка или удаление (undefined) физического размера карты (фикс F6). */
+export function setMapPhysicalSize(
+  project: Project,
+  mapId: MapId,
+  physicalSize: PhysicalMapSize | undefined,
+): Project {
+  const map = project.maps[mapId];
+  if (!map) throw new Error("Карта не найдена");
+  return touch({
+    ...project,
+    maps: { ...project.maps, [mapId]: { ...map, physicalSize, updatedAt: now() } },
+  });
+}
+
 function bboxOfPoints(points: Vec2[]): { minX: number; minY: number; maxX: number; maxY: number } {
   let minX = Infinity;
   let minY = Infinity;
@@ -702,6 +718,10 @@ export function convertRegionToBattleMap(
     parentId: sourceMapId,
     // Масштаб наследуется: «единицы на клетку» рулетки сохраняются.
     scale: source.scale ? { ...source.scale } : undefined,
+    // Фикс F6: физический размер наследуется пропорционально региону.
+    ...(source.physicalSize
+      ? { physicalSize: inheritPhysicalSize(source.physicalSize, rect) }
+      : null),
     grid,
     entities: [],
     primitives: [],
@@ -2339,10 +2359,16 @@ export function applyStructureToMap(
   // Вложенные маркеры и пустые дочерние карты.
   let markersCreated = 0;
   let mapsCreated = 0;
+  // Фикс F6: дочерние карты наследуют физический размер пропорционально
+  // области генерации (масштаб единиц на усл. ед. сохраняется).
+  const childPhysicalSize = map.physicalSize
+    ? inheritPhysicalSize(map.physicalSize, spec.bounds)
+    : undefined;
   const usedLabels = new Set<string>(work.maps[mapId].entities.map((e) => e.label));
   for (const n of result.nested) {
     const child = createMap(n.label, mapId);
     child.createdByGeneration = true;
+    if (childPhysicalSize) child.physicalSize = { ...childPhysicalSize };
     const label = uniqueLocationLabel(namer("location"), usedLabels);
     usedLabels.add(label);
     const marker: LocationLinkEntity = {
@@ -2793,6 +2819,7 @@ export function validateProject(raw: unknown): Project {
     map.grid = tryValidateGrid(map.grid);
     map.underlay = tryValidateUnderlay(map.underlay);
     map.battle = tryValidateBattleApplication(map.battle);
+    map.physicalSize = tryValidatePhysicalSize(map.physicalSize);
     map.generation = tryValidateGeneration(map.generation);
     // Токены (итерация 10): отсутствие = пусто (миграция); битые записи отбрасываются.
     const rawMapRecord = raw.maps[mapId] as Record<string, unknown>;

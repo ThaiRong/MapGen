@@ -9,6 +9,7 @@ export type OperationType =
   | "map.renamed"
   | "map.deleted"
   | "map.scale"
+  | "map.physicalSize"
   | "map.grid"
   | "map.convertedToBattle"
   | "map.battle.created"

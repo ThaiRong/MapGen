@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useAppStore } from "./state/store";
 import { countRegionContents } from "./core/project";
 import { battleSizeWarning } from "./core/generation/battleDetail";
+import { mapUnitsPerWorld } from "./core/physicalSize";
 import Toolbar from "./components/Toolbar";
 import Breadcrumbs from "./components/Breadcrumbs";
 import LeftColumn from "./components/LeftColumn";
@@ -35,7 +36,7 @@ export default function App() {
         detail: g.detail,
         typeMapping: g.typeMapping,
       },
-      map.scale?.unitsPerCell,
+      mapUnitsPerWorld(map),
     );
     return {
       mapName: map.name,
