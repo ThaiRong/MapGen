@@ -97,8 +97,10 @@ import {
   maskForPolygon,
   paintFogCircle,
   applyFogToRaster,
+  tileKey,
 } from "../src/core/fog";
-import { projectForPlayer } from "../src/core/projection";
+import { projectForPlayer, clipPrimitiveForPlayer } from "../src/core/projection";
+import { clipByFogMask, clipPolygonToRect, clipPolylineToRect, revealedRectsForBBox } from "../src/core/fogClip";
 import {
   defaultGridSettings,
   formatRulerLength,
@@ -2795,5 +2797,143 @@ assert(physicalRectLabel({ width: 30, height: 20 }, 1, "км") === "30×20 км"
 assert(physicalRectLabel({ width: 10, height: 10 }, undefined, "км") === null, "F6: без масштаба подписи нет");
 assert(formatPhysicalLength(150, 20, "м") === "3 км", "F6: метры ≥1000 превращаются в км");
 assert(fmtPhysical(3) === "3" && fmtPhysical(2.26) === "2.3", "F6: округление подписей до десятой");
+
+/* ---------- Фикс F7: частичное раскрытие примитивов туманом ---------- */
+
+// 67.1 Прямая обрезка геометрии по прямоугольнику
+const clipSq = clipPolygonToRect(
+  [{ x: 0, y: 0 }, { x: 128, y: 0 }, { x: 128, y: 128 }, { x: 0, y: 128 }],
+  { x0: 0, y0: 0, x1: 64, y1: 64 },
+);
+assert(
+  clipSq.length >= 3 && clipSq.every((p) => p.x >= -1e-6 && p.x <= 64 + 1e-6 && p.y >= -1e-6 && p.y <= 64 + 1e-6),
+  "F7: полигон обрезан по прямоугольнику (угол виден, остальное нет)",
+);
+const clipLn = clipPolylineToRect([{ x: 0, y: 32 }, { x: 256, y: 32 }], { x0: 0, y0: 0, x1: 64, y1: 64 });
+assert(clipLn.length === 1 && Math.abs(clipLn[0][1].x - 64) < 1e-6, "F7: полилиния обрезана по краю тайла");
+// Линия, пересекающая два раздельных раскрытых прямоугольника, рвётся на 2 фрагмента
+const clipLn2 = clipPolylineToRect(
+  [{ x: 0, y: 32 }, { x: 256, y: 32 }],
+  { x0: 192, y0: 0, x1: 256, y1: 64 },
+);
+assert(clipLn2.length === 1 && Math.abs(clipLn2[0][0].x - 192) < 1e-6, "F7: второй фрагмент линии начинается у второй области");
+// 67.2 Слияние тайлов в прямоугольники и быстрые пути
+const f7Empty = revealedRectsForBBox(emptyMask(), { x0: 0, y0: 0, x1: 256, y1: 64 });
+assert(f7Empty === null, "F7: «раскрыто всё» — обрезка не нужна (быстрый путь)");
+const f7All = revealedRectsForBBox(hideAllMask(), { x0: 0, y0: 0, x1: 256, y1: 64 });
+assert(Array.isArray(f7All) && f7All.length === 0, "F7: «скрыто всё» — примитив скрыт (быстрый путь)");
+// Маска: скрыто всё, кроме тайлов (0,0) и (3,0)
+const f7Mask = { inverted: true, tiles: [tileKey(0, 0), tileKey(3, 0)] };
+const f7Rects = revealedRectsForBBox(f7Mask, { x0: 0, y0: 0, x1: 256, y1: 64 })!;
+assert(
+  f7Rects.length === 2 &&
+    f7Rects.some((r) => r.x0 === 0 && r.x1 === 64) &&
+    f7Rects.some((r) => r.x0 === 192 && r.x1 === 256),
+  "F7: раздельные тайлы дают раздельные прямоугольники обрезки",
+);
+// 67.3 Обрезка области маской: два угла «дома» видны, середина скрыта
+const f7AreaPts = [{ x: 0, y: 0 }, { x: 256, y: 0 }, { x: 256, y: 64 }, { x: 0, y: 64 }];
+const f7AreaClip = clipByFogMask("area", f7AreaPts, f7Mask);
+assert(
+  f7AreaClip.kind === "fragments" &&
+    f7AreaClip.fragments.length === 2 &&
+    f7AreaClip.fragments.every((f) => f.length >= 3),
+  "F7: область раскрыта двумя углами — два фрагмента полигона",
+);
+if (f7AreaClip.kind === "fragments") {
+  const xs = f7AreaClip.fragments.flat().map((p) => p.x);
+  assert(
+    Math.min(...xs) >= -1e-6 &&
+      Math.max(...xs) <= 256 + 1e-6 &&
+      !f7AreaClip.fragments.some((f) => f.some((p) => p.x > 64 + 1e-6 && p.x < 192 - 1e-6)),
+    "F7: скрытая середина области не попадает во фрагменты",
+  );
+}
+// 67.4 Обрезка линии маской: разрыв на два отрезка
+const f7LineClip = clipByFogMask("line", [{ x: 0, y: 32 }, { x: 256, y: 32 }], f7Mask);
+assert(
+  f7LineClip.kind === "fragments" &&
+    f7LineClip.fragments.length === 2 &&
+    Math.abs(f7LineClip.fragments[0][1].x - 64) < 1e-6 &&
+    Math.abs(f7LineClip.fragments[1][0].x - 192) < 1e-6,
+  "F7: линия через скрытый участок рвётся на два фрагмента",
+);
+assert(clipByFogMask("line", [{ x: 64, y: 32 }, { x: 192, y: 32 }], f7Mask).kind === "hidden", "F7: линия целиком в скрытой зоне скрыта");
+assert(clipByFogMask("area", f7AreaPts, undefined).kind === "whole", "F7: без тумана (миграция) область видна целиком");
+// 67.5 Проекция: покусочная обрезка line/area, атомарность point/label
+let pf7 = createProject("F7 туман");
+const f7LineType = pf7.legend.find((t) => t.shape === "line")!.id;
+const f7AreaType = pf7.legend.find((t) => t.shape === "area")!.id;
+const f7PointType = pf7.legend.find((t) => t.shape === "point")!.id;
+const f7LabelType = pf7.legend.find((t) => t.shape === "label")!.id;
+const f7Line = createLinePrimitive(pf7.maps[pf7.rootMapId], f7LineType, [{ x: 0, y: 32 }, { x: 256, y: 32 }]);
+const f7Area = createAreaPrimitive(pf7.maps[pf7.rootMapId], f7AreaType, f7AreaPts);
+const f7Point = createPointPrimitive(pf7.maps[pf7.rootMapId], f7PointType, 224, 32);
+const f7Label = createLabelPrimitive(pf7.maps[pf7.rootMapId], f7LabelType, 224, 32, "Скрытое");
+pf7 = addPrimitive(pf7, pf7.rootMapId, f7Line);
+pf7 = addPrimitive(pf7, pf7.rootMapId, f7Area);
+pf7 = addPrimitive(pf7, pf7.rootMapId, f7Point);
+pf7 = addPrimitive(pf7, pf7.rootMapId, f7Label);
+// Скрываем всё, раскрываем кистью зону вокруг тайла (0,0) в обеих категориях
+let f7Fog = emptyFog();
+f7Fog = { ...f7Fog, topography: hideAllMask(), landscape: hideAllMask() };
+f7Fog = {
+  ...f7Fog,
+  topography: paintFogCircle(f7Fog.topography, 32, 32, 32, true),
+  landscape: paintFogCircle(f7Fog.landscape, 32, 32, 32, true),
+};
+pf7 = setMapFog(pf7, pf7.rootMapId, f7Fog);
+let projF7 = projectForPlayer(pf7.maps[pf7.rootMapId], pf7.tokenStates);
+const f7LineFrags = projF7.primitives.filter((p) => p.kind === "line" && p.id.startsWith(f7Line.id));
+assert(
+  f7LineFrags.length >= 1 &&
+    f7LineFrags.every((f) => f.kind === "line" && f.points.every((p) => p.x <= 192 + 1e-6)),
+  "F7: проекция отдаёт только раскрытый участок линии",
+);
+const f7AreaFrags = projF7.primitives.filter((p) => p.kind === "area" && p.id.startsWith(f7Area.id));
+assert(
+  f7AreaFrags.length === 1 &&
+    f7AreaFrags[0].kind === "area" &&
+    f7AreaFrags[0].points.every((p) => p.x >= -64 - 1e-6 && p.x <= 192 + 1e-6 && p.y <= 192 + 1e-6),
+  "F7: проекция отдаёт только раскрытый угол области («стену дома»)",
+);
+assert(!projF7.primitives.some((p) => p.id === f7Point.id), "F7: точка со скрытым центром не видна вообще");
+assert(!projF7.primitives.some((p) => p.id === f7Label.id), "F7: подпись со скрытым центром не видна вообще");
+// Кисть раскрывает центр точки и подписи — они появляются целиком
+f7Fog = {
+  ...f7Fog,
+  topography: paintFogCircle(f7Fog.topography, 224, 32, 32, true),
+};
+pf7 = setMapFog(pf7, pf7.rootMapId, f7Fog);
+projF7 = projectForPlayer(pf7.maps[pf7.rootMapId], pf7.tokenStates);
+assert(projF7.primitives.some((p) => p.id === f7Point.id), "F7: точка с раскрытым центром видна целиком");
+assert(projF7.primitives.some((p) => p.id === f7Label.id), "F7: подпись с раскрытым центром видна целиком");
+// Скрыть обратно: вся топография скрыта — фрагменты линии исчезают
+f7Fog = { ...f7Fog, topography: hideAllMask() };
+pf7 = setMapFog(pf7, pf7.rootMapId, f7Fog);
+projF7 = projectForPlayer(pf7.maps[pf7.rootMapId], pf7.tokenStates);
+assert(!projF7.primitives.some((p) => p.id.startsWith(f7Line.id)), "F7: повторное скрытие убирает фрагменты линии");
+assert(clipPrimitiveForPlayer(pf7.maps[pf7.rootMapId], f7Point).length === 0, "F7: clipPrimitiveForPlayer — скрытая точка даёт пустой список");
+// playerVisible=false исключает примитив целиком даже при раскрытом тумане
+pf7 = setMapFog(pf7, pf7.rootMapId, { ...f7Fog, landscape: emptyMask() });
+pf7 = updatePrimitive(pf7, pf7.rootMapId, f7Area.id, { playerVisible: false });
+projF7 = projectForPlayer(pf7.maps[pf7.rootMapId], pf7.tokenStates);
+assert(!projF7.primitives.some((p) => p.id.startsWith(f7Area.id)), "F7: playerVisible=false исключает область полностью");
+// 67.6 Экспорт «только видимое игрокам» совпадает с окном игрока
+pf7 = updatePrimitive(pf7, pf7.rootMapId, f7Area.id, { playerVisible: true });
+const projF7b = projectForPlayer(pf7.maps[pf7.rootMapId], pf7.tokenStates);
+const exF7 = buildExportModel(pf7.maps[pf7.rootMapId], pf7.legend, pf7.tokenStates ?? [], true);
+assert(
+  exF7.primitives.length === projF7b.primitives.length &&
+    exF7.primitives.every((p, i) => p.id === projF7b.primitives[i].id),
+  "F7: экспорт «только видимое игрокам» совпадает с проекцией",
+);
+// 67.7 «Скрыть всё»/«раскрыть всё» — O(1) и полная очистка проекции
+pf7 = setMapFog(pf7, pf7.rootMapId, { ...emptyFog(), topography: hideAllMask(), landscape: hideAllMask() });
+projF7 = projectForPlayer(pf7.maps[pf7.rootMapId], pf7.tokenStates);
+assert(projF7.primitives.length === 0, "F7: «скрыть всё» — проекция пуста");
+pf7 = setMapFog(pf7, pf7.rootMapId, emptyFog());
+projF7 = projectForPlayer(pf7.maps[pf7.rootMapId], pf7.tokenStates);
+assert(projF7.primitives.length === 4, "F7: «раскрыть всё» — все примитивы целиком");
 
 console.log(`\nВсе ${passed} проверок пройдены`);

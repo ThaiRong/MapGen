@@ -1,5 +1,6 @@
 /**
- * Проекция карты для окна игрока (итерация 7, фаза 7.5; окно — итерация 8).
+ * Проекция карты для окна игрока (итерация 7, фаза 7.5; окно — итерация 8;
+ * покусочная обрезка линий/областей — фикс F7, см. fogClip.ts).
  *
  * Видимость сущности для игрока = НЕ скрыта туманом нужной категории
  * И флаг «показывать игрокам» не снят. Скрытые сущности НЕ попадают в
@@ -9,6 +10,7 @@
  */
 
 import { fogHidesPoint } from "./fog";
+import { clipByFogMask } from "./fogClip";
 import { defaultTokenStates } from "./tokens";
 import type { TokenEntity, TokenStateDef } from "./tokens";
 import type { FogCategory, MapNode, Primitive } from "./types";
@@ -31,6 +33,33 @@ export function primitiveVisibleToPlayer(map: MapNode, primitive: Primitive): bo
     return primitive.points.some((p) => !fogHidesPoint(map.fog, category, p.x, p.y));
   }
   return !fogHidesPoint(map.fog, category, primitive.x, primitive.y);
+}
+
+/**
+ * Примитив для окна игрока с покусочной обрезкой туманом (фикс F7).
+ * line/area режутся маской своей категории: в проекцию попадают только
+ * раскрытые фрагменты; скрытая геометрия процесс мастера не покидает.
+ * Первый фрагмент сохраняет исходный id (стабильность для тестов и
+ * обновлений), остальные получают суффикс "#i". point/label атомарны.
+ * Пустой массив — примитив полностью скрыт или playerVisible=false.
+ */
+export function clipPrimitiveForPlayer(map: MapNode, primitive: Primitive): Primitive[] {
+  if (primitive.playerVisible === false) return [];
+  const category = fogCategoryOfPrimitive(primitive.kind);
+  if (primitive.kind === "line" || primitive.kind === "area") {
+    const mask = map.fog?.[category];
+    const result = clipByFogMask(primitive.kind, primitive.points, mask);
+    if (result.kind === "hidden") return [];
+    if (result.kind === "whole") return [primitive];
+    const minPoints = primitive.kind === "area" ? 3 : 2;
+    const fragments = result.fragments.filter((pts) => pts.length >= minPoints);
+    return fragments.map((pts, i) => ({
+      ...primitive,
+      id: i === 0 ? primitive.id : `${primitive.id}#${i}`,
+      points: pts,
+    }));
+  }
+  return fogHidesPoint(map.fog, category, primitive.x, primitive.y) ? [] : [primitive];
 }
 
 /** Виден ли маркер игроку. */
@@ -100,6 +129,8 @@ export interface PlayerUnderlay {
 /**
  * Строит проекцию карты для игрока: только раскрытые туманом и явно
  * разрешённые сущности. Заметки (note) в проекцию не входят вовсе.
+ * Линии и области обрезаются туманом покусочно (фикс F7): скрытая
+ * геометрия в проекцию не попадает вообще.
  * Состояния токенов передаются с проектом: без них — только базовые.
  */
 export function projectForPlayer(
@@ -114,7 +145,7 @@ export function projectForPlayer(
     ...(opts?.playerUnderlay && map.underlay?.playerVisible === true
       ? { underlay: opts.playerUnderlay }
       : null),
-    primitives: map.primitives.filter((p) => primitiveVisibleToPlayer(map, p)),
+    primitives: map.primitives.flatMap((p) => clipPrimitiveForPlayer(map, p)),
     markers: map.entities
       .filter((e) => markerVisibleToPlayer(map, e.x, e.y, e.playerVisible))
       .map((e) => ({
