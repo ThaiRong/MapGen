@@ -66,6 +66,9 @@ import {
   selectAreaContents,
   deleteAreaContents,
   setUnderlayPlayerVisible,
+  underlayWorldSize,
+  fitUnderlayRect,
+  tryValidateUnderlay,
   setMapView,
   setMapFog,
   setMarkerPlayerVisible,
@@ -2619,5 +2622,82 @@ const round17 = deserializeProject(serializeProject(pu17));
 const pu17On = setUnderlayPlayerVisible(round17, round17.rootMapId, true);
 const round17b = deserializeProject(serializeProject(pu17On));
 assert(round17b.maps[round17b.rootMapId].underlay?.playerVisible === true, "17.1: флаг переживает сохранение");
+
+/* ---------- Фикс F5: подложка — размер по осям и «На всю карту» ---------- */
+
+// 65.1 Мировые размеры: явная высота vs высота из пропорций
+const sizeProp = underlayWorldSize({ worldWidth: 800, naturalWidth: 100, naturalHeight: 80 });
+assert(sizeProp.width === 800 && sizeProp.height === 640, "F5: высота из пропорций картинки");
+const sizeExpl = underlayWorldSize({ worldWidth: 800, worldHeight: 500, naturalWidth: 100, naturalHeight: 80 });
+assert(sizeExpl.height === 500, "F5: явная высота побеждает пропорции");
+// 65.2 Валидация: worldHeight толерантно (битое отбрасывается, отсутствие = пропорции)
+const uValH = tryValidateUnderlay({ dataUrl: "data:image/png;base64,QUJD", name: "a.png", naturalWidth: 100, naturalHeight: 80, worldWidth: 800, worldHeight: 500 });
+assert(uValH?.worldHeight === 500, "F5: валидный worldHeight переживает загрузку");
+const uNoH = tryValidateUnderlay({ dataUrl: "data:image/png;base64,QUJD", name: "a.png", naturalWidth: 100, naturalHeight: 80, worldWidth: 800 });
+assert(uNoH !== undefined && !("worldHeight" in uNoH), "F5: без worldHeight ключ отсутствует (пропорции)");
+const uBadH = tryValidateUnderlay({ dataUrl: "data:image/png;base64,QUJD", name: "a.png", naturalWidth: 100, naturalHeight: 80, worldWidth: 800, worldHeight: "мусор" });
+assert(uBadH !== undefined && !("worldHeight" in uBadH), "F5: битый worldHeight отбрасывается");
+const uNegH = tryValidateUnderlay({ dataUrl: "data:image/png;base64,QUJD", name: "a.png", naturalWidth: 100, naturalHeight: 80, worldWidth: 800, worldHeight: -5 });
+assert(uNegH?.worldHeight === 10, "F5: отрицательный worldHeight клампится");
+// 65.3 Правки: кламп и удаление ключа при явном undefined («снова пропорции»)
+let pf5 = createProject("F5");
+pf5 = setMapUnderlay(pf5, pf5.rootMapId, {
+  dataUrl: "data:image/png;base64,AAAA",
+  name: "u.png",
+  naturalWidth: 100,
+  naturalHeight: 80,
+  opacity: 0.5,
+  visible: true,
+  x: 0,
+  y: 0,
+  worldWidth: 800,
+  createdAt: tsNow,
+  updatedAt: tsNow,
+});
+pf5 = updateMapUnderlay(pf5, pf5.rootMapId, { worldHeight: 500 });
+assert(pf5.maps[pf5.rootMapId].underlay?.worldHeight === 500, "F5: высота задана явно");
+pf5 = updateMapUnderlay(pf5, pf5.rootMapId, { worldHeight: 1e6 });
+assert(pf5.maps[pf5.rootMapId].underlay?.worldHeight === 100000, "F5: высота клампится сверху");
+pf5 = updateMapUnderlay(pf5, pf5.rootMapId, { worldHeight: undefined });
+const uAfterReset = pf5.maps[pf5.rootMapId].underlay!;
+assert(uAfterReset.worldHeight === undefined && !("worldHeight" in uAfterReset), "F5: явный undefined удаляет ключ — снова пропорции");
+// 65.4 pixelsToWorld: разные масштабы по осям при явной высоте
+const ptsStretch = pixelsToWorld([50, 40], { x: 0, y: 0, worldWidth: 1000, worldHeight: 500, naturalWidth: 100, naturalHeight: 80 });
+// scaleX = 1000/100 = 10 → x = 500; scaleY = 500/80 = 6.25 → y = 250
+assert(ptsStretch[0].x === 500 && ptsStretch[0].y === 250, "F5: векторизация при непропорциональном размере");
+const ptsUniform = pixelsToWorld([50, 40], { x: 0, y: 0, worldWidth: 1000, naturalWidth: 100, naturalHeight: 80 });
+// высота из пропорций = 800; scaleY = 800/80 = 10 → y = 400
+assert(ptsUniform[0].x === 500 && ptsUniform[0].y === 400, "F5: без явной высоты масштаб одинаков по осям");
+// 65.5 «На всю карту»: точное растягивание с полем 10%
+const fitExact = fitUnderlayRect({ naturalWidth: 100, naturalHeight: 80 }, { x: 0, y: 0, width: 100, height: 50 }, false);
+// w = 120, h = 60; центр (50, 25) → x = -10, y = -5
+assert(fitExact.x === -10 && fitExact.y === -5 && fitExact.worldWidth === 120 && fitExact.worldHeight === 60, "F5: «на всю карту» — точное растягивание с полем");
+// С пропорциями: покрытие по большей стороне, центрирование, worldHeight не задаётся
+const fitAspect = fitUnderlayRect({ naturalWidth: 100, naturalHeight: 80 }, { x: 0, y: 0, width: 100, height: 50 }, true);
+// aspect = 1.25; worldWidth = max(120, 60*1.25) = 120; высота покрытия 96; y = 25 - 48 = -23
+assert(fitAspect.worldWidth === 120 && !("worldHeight" in fitAspect) && fitAspect.x === -10 && fitAspect.y === -23, "F5: «на всю карту» с пропорциями — покрытие и центрирование");
+// 65.6 bbox без подложки и bbox с явной высотой
+let pf5b = createProject("F5 bbox");
+pf5b = setMapUnderlay(pf5b, pf5b.rootMapId, {
+  dataUrl: "data:image/png;base64,AAAA",
+  name: "u.png",
+  naturalWidth: 100,
+  naturalHeight: 80,
+  opacity: 0.5,
+  visible: true,
+  x: -400,
+  y: -300,
+  worldWidth: 800,
+  createdAt: tsNow,
+  updatedAt: tsNow,
+});
+assert(
+  contentBBox(pf5b.maps[pf5b.rootMapId]) !== null &&
+    contentBBox(pf5b.maps[pf5b.rootMapId], { includeUnderlay: false }) === null,
+  "F5: bbox без подложки — пустая карта даёт null",
+);
+const pf5c = updateMapUnderlay(pf5b, pf5b.rootMapId, { worldHeight: 500 });
+const bbF5 = contentBBox(pf5c.maps[pf5c.rootMapId])!;
+assert(bbF5.width === 800 && bbF5.height === 500 && bbF5.x === -400 && bbF5.y === -300, "F5: bbox использует явную высоту");
 
 console.log(`\nВсе ${passed} проверок пройдены`);

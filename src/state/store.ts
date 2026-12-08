@@ -61,6 +61,7 @@ import {
   setMapScale,
   setMapUnderlay,
   setUnderlayPlayerVisible,
+  underlayWorldSize,
   updateMapUnderlay,
   addPrimitives,
   ensureSchemeContourType,
@@ -191,8 +192,8 @@ async function buildPlayerUnderlay(
       canvas.getContext("2d")?.drawImage(full, 0, 0, w, h);
       dataUrl = canvas.toDataURL("image/png");
     }
-    const worldHeight = (underlay.worldWidth * underlay.naturalHeight) / Math.max(1, underlay.naturalWidth);
-    return { dataUrl, x: underlay.x, y: underlay.y, worldWidth: underlay.worldWidth, worldHeight };
+    const size = underlayWorldSize(underlay);
+    return { dataUrl, x: underlay.x, y: underlay.y, worldWidth: size.width, worldHeight: size.height };
   } catch {
     return null; // растр недоступен — окно игрока живёт без подложки
   }

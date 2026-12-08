@@ -473,6 +473,48 @@ export function setMapGrid(
 
 /* ---------- Подложка (итерация 11) ---------- */
 
+/**
+ * Мировые размеры подложки (фикс F5): высота — явный worldHeight либо
+ * вычисляется из пропорций картинки (миграция старых подложек).
+ * Единственный источник этой формулы — используй во всех рендерах и
+ * пересчётах вместо ручного worldWidth*naturalHeight/naturalWidth.
+ */
+export function underlayWorldSize(
+  u: Pick<UnderlaySettings, "worldWidth" | "worldHeight" | "naturalWidth" | "naturalHeight">,
+): { width: number; height: number } {
+  const height =
+    typeof u.worldHeight === "number" && Number.isFinite(u.worldHeight) && u.worldHeight > 0
+      ? u.worldHeight
+      : (u.worldWidth * u.naturalHeight) / Math.max(1, u.naturalWidth);
+  return { width: u.worldWidth, height };
+}
+
+/**
+ * Растяжение подложки на область с полем по краям (фикс F5, «На всю карту»).
+ * keepAspect=true — покрытие области по большей стороне с сохранением
+ * пропорций и центрированием (worldHeight не задаётся: остаётся «по
+ * пропорциям»); keepAspect=false — точное растягивание по обеим осям.
+ * padRatio — поле от размеров области с каждой стороны (0.1 = 10%).
+ */
+export function fitUnderlayRect(
+  underlay: Pick<UnderlaySettings, "naturalWidth" | "naturalHeight">,
+  rect: { x: number; y: number; width: number; height: number },
+  keepAspect: boolean,
+  padRatio = 0.1,
+): Pick<UnderlaySettings, "x" | "y" | "worldWidth"> & Partial<Pick<UnderlaySettings, "worldHeight">> {
+  const w = Math.max(10, rect.width * (1 + padRatio * 2));
+  const h = Math.max(10, rect.height * (1 + padRatio * 2));
+  const cx = rect.x + rect.width / 2;
+  const cy = rect.y + rect.height / 2;
+  if (keepAspect) {
+    const aspect = underlay.naturalWidth / Math.max(1, underlay.naturalHeight);
+    const worldWidth = Math.max(w, h * aspect);
+    const worldHeight = worldWidth / aspect;
+    return { x: cx - worldWidth / 2, y: cy - worldHeight / 2, worldWidth };
+  }
+  return { x: cx - w / 2, y: cy - h / 2, worldWidth: w, worldHeight: h };
+}
+
 /** Толерантная валидация подложки: битые данные отбрасываются. */
 export function tryValidateUnderlay(raw: unknown): UnderlaySettings | undefined {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
@@ -496,6 +538,9 @@ export function tryValidateUnderlay(raw: unknown): UnderlaySettings | undefined 
     x: num(u.x, 0, -1e9, 1e9),
     y: num(u.y, 0, -1e9, 1e9),
     worldWidth: num(u.worldWidth, 800, 10, 100000),
+    ...(typeof u.worldHeight === "number" && Number.isFinite(u.worldHeight)
+      ? { worldHeight: num(u.worldHeight, 800, 10, 100000) }
+      : null),
     createdAt: typeof u.createdAt === "string" ? u.createdAt : now(),
     updatedAt: typeof u.updatedAt === "string" ? u.updatedAt : now(),
   };
@@ -516,7 +561,7 @@ export function setMapUnderlay(
 }
 
 export type UnderlayPatch = Partial<
-  Pick<UnderlaySettings, "opacity" | "visible" | "x" | "y" | "worldWidth" | "name">
+  Pick<UnderlaySettings, "opacity" | "visible" | "x" | "y" | "worldWidth" | "worldHeight" | "name">
 >;
 
 export function updateMapUnderlay(
@@ -533,7 +578,15 @@ export function updateMapUnderlay(
   if (clean.worldWidth !== undefined) {
     clean.worldWidth = Math.max(10, Math.min(100000, Number(clean.worldWidth) || 800));
   }
+  if (clean.worldHeight !== undefined) {
+    clean.worldHeight = Math.max(10, Math.min(100000, Number(clean.worldHeight) || 800));
+  }
   const next: UnderlaySettings = { ...map.underlay, ...clean, updatedAt: now() };
+  // Пропорции: явный undefined означает «снова высота из пропорций» —
+  // ключ удаляем, а не храним undefined (миграция F5).
+  if (patch.worldHeight === undefined && "worldHeight" in patch) {
+    delete next.worldHeight;
+  }
   return touch({
     ...project,
     maps: { ...project.maps, [mapId]: { ...map, underlay: next, updatedAt: now() } },

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import { legendTypeById, primitiveCenter, selectAreaContents } from "../core/project";
+import { legendTypeById, primitiveCenter, selectAreaContents, underlayWorldSize } from "../core/project";
 import { FOG_TILE_SIZE, maskHidesTile, tileKey, tileOf } from "../core/fog";
 import {
   formatRulerLength,
@@ -511,11 +511,10 @@ export default function CanvasView() {
       });
       if (img) {
         const a = toS({ x: underlay.x, y: underlay.y });
-        const wWorld = underlay.worldWidth;
-        const hWorld = (underlay.worldWidth * underlay.naturalHeight) / Math.max(1, underlay.naturalWidth);
+        const size = underlayWorldSize(underlay);
         ctx.save();
         ctx.globalAlpha = underlay.opacity;
-        ctx.drawImage(img, a.x, a.y, wWorld * view.zoom, hWorld * view.zoom);
+        ctx.drawImage(img, a.x, a.y, size.width * view.zoom, size.height * view.zoom);
         ctx.restore();
       }
     }

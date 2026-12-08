@@ -296,14 +296,28 @@ export function vectorizeContours(img: RasterImage, opts: VectorizeOptions = {})
 /** Перевод пиксельной полилинии в мировые координаты подложки. */
 export function pixelsToWorld(
   poly: number[],
-  underlay: { x: number; y: number; worldWidth: number; naturalWidth: number; naturalHeight: number },
+  underlay: {
+    x: number;
+    y: number;
+    worldWidth: number;
+    /** Явная высота (фикс F5); без неё — высота из пропорций картинки. */
+    worldHeight?: number;
+    naturalWidth: number;
+    naturalHeight: number;
+  },
 ): { x: number; y: number }[] {
-  const scale = underlay.worldWidth / Math.max(1, underlay.naturalWidth);
+  // Разные масштабы по осям, когда подложка растянута непропорционально (F5).
+  const scaleX = underlay.worldWidth / Math.max(1, underlay.naturalWidth);
+  const worldH =
+    underlay.worldHeight !== undefined
+      ? underlay.worldHeight
+      : (underlay.worldWidth * underlay.naturalHeight) / Math.max(1, underlay.naturalWidth);
+  const scaleY = worldH / Math.max(1, underlay.naturalHeight);
   const out: { x: number; y: number }[] = [];
   for (let i = 0; i + 1 < poly.length; i += 2) {
     out.push({
-      x: Math.round((underlay.x + poly[i] * scale) * 10) / 10,
-      y: Math.round((underlay.y + poly[i + 1] * scale) * 10) / 10,
+      x: Math.round((underlay.x + poly[i] * scaleX) * 10) / 10,
+      y: Math.round((underlay.y + poly[i + 1] * scaleY) * 10) / 10,
     });
   }
   return out;

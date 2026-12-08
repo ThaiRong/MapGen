@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { countChildren, legendTypeById } from "../core/project";
+import { countChildren, fitUnderlayRect, legendTypeById, underlayWorldSize } from "../core/project";
+import { contentBBox } from "../core/exportArea";
 import { catalogIcons, GLYPH_NAMES, MOUNT_NAMES } from "../core/icons";
 import type { GridSettings, LegendShape, MapScale } from "../core/types";
 import { dataUrlByteLength } from "../core/tokens";
@@ -1202,6 +1203,49 @@ function UnderlaySection({ mapId }: { mapId: string }) {
             />
           </div>
           <div className="field">
+            <label>
+              <input
+                type="checkbox"
+                checked={underlay.worldHeight === undefined}
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    // Вернуть высоту из пропорций картинки (ключ удаляется).
+                    updateUnderlayProps(mapId, { worldHeight: undefined });
+                  } else {
+                    // Зафиксировать текущую высоту как явную — дальше она
+                    // меняется независимо от ширины.
+                    updateUnderlayProps(mapId, {
+                      worldHeight: Math.max(10, Math.round(underlayWorldSize(underlay).height)),
+                    });
+                  }
+                }}
+              />{" "}
+              Сохранять пропорции картинки
+            </label>
+          </div>
+          <div className="field">
+            <label>Высота на карте (усл. ед.)</label>
+            <input
+              key={`${mapId}:uh:${underlay.worldHeight ?? "auto"}`}
+              type="number"
+              min={10}
+              disabled={underlay.worldHeight === undefined}
+              defaultValue={Math.round(underlayWorldSize(underlay).height)}
+              title={
+                underlay.worldHeight === undefined
+                  ? "Высота вычисляется из пропорций картинки — снимите галочку, чтобы задать вручную"
+                  : undefined
+              }
+              onBlur={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v) && v > 0) updateUnderlayProps(mapId, { worldHeight: v });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              }}
+            />
+          </div>
+          <div className="field">
             <label>Координаты левого верхнего угла</label>
             <div className="row">
               <input
@@ -1233,6 +1277,29 @@ function UnderlaySection({ mapId }: { mapId: string }) {
             </div>
           </div>
           <div className="buttons">
+            <button
+              title="Растянуть подложку на всю карту: границы содержимого плюс 10% по краям; на пустой карте — текущий вид холста; при включённых пропорциях — покрытие с центрированием"
+              onClick={() => {
+                const map = useAppStore.getState().project.maps[mapId];
+                if (!map) return;
+                // bbox без самой подложки: растягиваем её по содержимому карты.
+                const bbox = contentBBox(map, { includeUnderlay: false });
+                const view = useAppStore.getState().generationViewport;
+                const rect =
+                  bbox ??
+                  (view && view.zoom > 0
+                    ? {
+                        x: view.centerX - view.w / 2 / view.zoom,
+                        y: view.centerY - view.h / 2 / view.zoom,
+                        width: view.w / view.zoom,
+                        height: view.h / view.zoom,
+                      }
+                    : { x: -600, y: -450, width: 1200, height: 900 });
+                updateUnderlayProps(mapId, fitUnderlayRect(underlay, rect, underlay.worldHeight === undefined));
+              }}
+            >
+              На всю карту
+            </button>
             <button
               disabled={busy}
               title="Тёмные контуры подложки станут обычными редактируемыми линиями"

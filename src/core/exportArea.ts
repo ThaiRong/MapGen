@@ -5,6 +5,7 @@
  */
 
 import { projectForPlayer, tokenVisibleToPlayer } from "./projection";
+import { underlayWorldSize } from "./project";
 import type { LegendType, MapNode, Primitive, Rect, Vec2 } from "./types";
 import type { TokenEntity, TokenStateDef } from "./tokens";
 
@@ -12,15 +13,13 @@ export const EXPORT_PADDING = 60;
 export const MAX_EXPORT_SIDE_PX = 4096;
 
 /** Точки содержимого карты (для bbox и мини-карты). */
-export function mapContentPoints(map: MapNode): Vec2[] {
+export function mapContentPoints(map: MapNode, opts: { includeUnderlay?: boolean } = {}): Vec2[] {
   const pts: Vec2[] = [];
-  if (map.underlay?.visible) {
+  if (opts.includeUnderlay !== false && map.underlay?.visible) {
+    const size = underlayWorldSize(map.underlay);
     pts.push(
       { x: map.underlay.x, y: map.underlay.y },
-      {
-        x: map.underlay.x + map.underlay.worldWidth,
-        y: map.underlay.y + (map.underlay.worldWidth * map.underlay.naturalHeight) / Math.max(1, map.underlay.naturalWidth),
-      },
+      { x: map.underlay.x + size.width, y: map.underlay.y + size.height },
     );
   }
   for (const p of map.primitives) {
@@ -33,8 +32,8 @@ export function mapContentPoints(map: MapNode): Vec2[] {
 }
 
 /** Bounding box содержимого карты (null — карта пуста). */
-export function contentBBox(map: MapNode): Rect | null {
-  const pts = mapContentPoints(map);
+export function contentBBox(map: MapNode, opts: { includeUnderlay?: boolean } = {}): Rect | null {
+  const pts = mapContentPoints(map, opts);
   if (pts.length === 0) return null;
   let minX = Infinity;
   let minY = Infinity;

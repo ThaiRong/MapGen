@@ -6,6 +6,7 @@
  */
 
 import type { ExportModel } from "../core/exportArea";
+import { underlayWorldSize } from "../core/project";
 import type { Rect } from "../core/types";
 import type { Primitive, Vec2 } from "../core/types";
 import { hexMetrics, hexCenter, hexCorners } from "../core/grid";
@@ -91,10 +92,10 @@ export function renderExportPng(
     const img = getCachedImage(model.underlay.dataUrl, () => undefined);
     if (img) {
       const a = toS({ x: model.underlay.x, y: model.underlay.y });
-      const hWorld = (model.underlay.worldWidth * model.underlay.naturalHeight) / Math.max(1, model.underlay.naturalWidth);
+      const size = underlayWorldSize(model.underlay);
       ctx.save();
       ctx.globalAlpha = model.underlay.opacity;
-      ctx.drawImage(img, a.x, a.y, model.underlay.worldWidth * k, hWorld * k);
+      ctx.drawImage(img, a.x, a.y, size.width * k, size.height * k);
       ctx.restore();
     }
   }
