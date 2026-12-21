@@ -25,6 +25,7 @@ import {
   type Vec2,
 } from "./types";
 import { inheritPhysicalSize, tryValidatePhysicalSize } from "./physicalSize";
+import { tryValidatePregen } from "./pregen/persist";
 import { generate } from "./generation/generate";
 import { generateBattleField } from "./generation/battleDetail";
 import { hashSeed } from "./generation/rng";
@@ -2846,6 +2847,10 @@ export function validateProject(raw: unknown): Project {
   }
   // Состояния токенов (итерация 10): отсутствие = базовые состояния.
   raw.tokenStates = normalizeTokenStates(raw.tokenStates);
+  // Прегенерация (итерация 18): отсутствие = не настраивалась;
+  // повреждённое состояние отбрасывается, нетерминальные задания
+  // помечаются прерванными перезапуском.
+  raw.pregen = tryValidatePregen(raw.pregen);
 
   return raw as unknown as Project;
 }

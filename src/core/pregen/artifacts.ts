@@ -1,0 +1,112 @@
+/**
+ * Прегенерация (итерация 18): каталог артефактов версий генераций.
+ *
+ * Имена — из фиксированного набора пайплайна; даже если имя пришло
+ * извне, оно валидируется строгим шаблоном: path traversal («..»,
+ * разделители, абсолютные пути) отклоняется. Содержимое в итерации 18
+ * хранится в проекте (PregenState.contents) — заглушки маленькие;
+ * файловое хранилище появится с численными этапами (DEM/PNG).
+ *
+ * provenance.json / request.json собираются без секретов, локальных
+ * путей пользователя и URL источников: таких полей в модели нет
+ * по построению, а сборщик проходит белый список полей.
+ */
+
+import type { ArtifactMeta, GenerationVersion, MapSpec } from "./types";
+
+/** Строгий шаблон имени артефакта: только безопасные символы. */
+const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
+export class ArtifactNameError extends Error {
+  constructor(name: string) {
+    super(`Недопустимое имя артефакта: ${name}`);
+    this.name = "ArtifactNameError";
+  }
+}
+
+/** Валидация имени артефакта (path traversal отклоняется). */
+export function assertSafeArtifactName(name: string): string {
+  if (!SAFE_NAME.test(name) || name.includes("..")) throw new ArtifactNameError(name);
+  return name;
+}
+
+/** Метаданные артефакта из имени и содержимого. */
+export function makeArtifact(
+  versionId: string,
+  name: string,
+  kind: ArtifactMeta["kind"],
+  contents: string,
+  note?: string,
+): { meta: ArtifactMeta; id: string; contents: string } {
+  assertSafeArtifactName(name);
+  const id = `${versionId}/${name}`;
+  return {
+    id,
+    contents,
+    meta: {
+      id,
+      name,
+      kind,
+      size: contents.length,
+      ...(note ? { note } : null),
+    },
+  };
+}
+
+/** 1×1 прозрачный PNG — placeholder для будущих растров. */
+export const PLACEHOLDER_PNG_DATAURL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+export const STUB_NOTE = "заглушка: этап не реализован (итерация 18)";
+
+/** Версии приложения и этапов — для воспроизводимости (ТЗ §18). */
+export const PREGEN_VERSION = { app: "mapgen", pregenPipeline: "18.0-mock" } as const;
+
+/**
+ * request.json: спека запуска. Белый список — сама MapSpec: в ней нет
+ * секретов/путей/URL по построению (валидатор такие поля не принимает).
+ */
+export function buildRequestJson(spec: MapSpec, seed: string): string {
+  return JSON.stringify({ seed, spec }, null, 2);
+}
+
+/**
+ * provenance.json: происхождение результата — версии алгоритмов,
+ * параметры без секретов, предупреждения. Времени запуска здесь нет
+ * нарочно: файл должен быть воспроизводим по seed (время — в метаданных
+ * версии GenerationVersion.startedAt).
+ */
+export function buildProvenanceJson(version: GenerationVersion): string {
+  return JSON.stringify(
+    {
+      generator: PREGEN_VERSION,
+      seed: version.seed,
+      status: version.progress.status,
+      warnings: version.warnings,
+      artifacts: version.artifacts.map((a) => ({ name: a.name, kind: a.kind, size: a.size, note: a.note ?? null })),
+      sources: [],
+      licenseNote: "внешние источники не использовались (offline, итерация 18)",
+    },
+    null,
+    2,
+  );
+}
+
+/**
+ * stats.json: структурная статистика версии. Детерминирована от спеки
+ * и зерна — без времени и случайности.
+ */
+export function buildStatsJson(version: GenerationVersion): string {
+  return JSON.stringify(
+    {
+      generator: PREGEN_VERSION,
+      seed: version.seed,
+      stages: "mock",
+      artifactsTotal: version.artifacts.length,
+      warningsTotal: version.warnings.length,
+      note: "численные этапы не реализованы (итерация 18): статистика DEM/рек/горизонталей появится в итерациях 20–22",
+    },
+    null,
+    2,
+  );
+}

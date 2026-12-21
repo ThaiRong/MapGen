@@ -20,6 +20,8 @@ export interface Project {
   profileSnapshot?: SettingProfile;
   /** Состояния токенов (итерация 10): базовые + пользовательские. */
   tokenStates?: import("./tokens").TokenStateDef[];
+  /** Прегенерация (итерация 18, направление MapForge): спека + версии. */
+  pregen?: import("./pregen/types").PregenState;
   createdAt: string;
   updatedAt: string;
 }

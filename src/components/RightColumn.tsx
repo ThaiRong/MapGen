@@ -3,10 +3,12 @@ import { useAppStore } from "../state/store";
 import Inspector from "./Inspector";
 import GenerationPanel from "./GenerationPanel";
 import HistoryPanel from "./HistoryPanel";
+import PregenPanel from "./PregenPanel";
 
 const TABS = [
   { id: "inspector", label: "Инспектор" },
   { id: "generation", label: "Генерация" },
+  { id: "pregen", label: "Прегенерация" },
   { id: "history", label: "История" },
 ] as const;
 
@@ -91,6 +93,7 @@ export default function RightColumn() {
       <div className="right-column-body">
         {tab === "inspector" && <Inspector />}
         {tab === "generation" && <GenerationPanel />}
+        {tab === "pregen" && <PregenPanel />}
         {tab === "history" && <HistoryPanel />}
       </div>
     </div>

@@ -4,6 +4,10 @@ import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { PLAYER_READY_EVENT, type PlayerFeedPayload } from "../core/playerFeed";
 import { projectForPlayer } from "../core/projection";
+import { createJob, nextVersionId, pushVersion, replaceVersion } from "../core/pregen/jobs";
+import { runPipeline } from "../core/pregen/pipeline";
+import { defaultMapSpec, validateMapSpec } from "../core/pregen/validate";
+import { SpecValidationError, type MapSpec } from "../core/pregen/types";
 import {
   addLegendType,
   addLocation,
@@ -288,7 +292,7 @@ function loadImageStyle(): string {
 interface UiState {
   rightWidth: number;
   rightCollapsed: boolean;
-  rightTab: "inspector" | "generation" | "history";
+  rightTab: "inspector" | "generation" | "history" | "pregen";
   leftTreeFraction: number;
   leftTreeCollapsed: boolean;
   leftLegendCollapsed: boolean;
@@ -317,7 +321,7 @@ function loadUiState(): UiState {
           : DEFAULT_UI_STATE.rightWidth,
       rightCollapsed: parsed.rightCollapsed === true,
       rightTab:
-        parsed.rightTab === "generation" || parsed.rightTab === "history" ? parsed.rightTab : "inspector",
+        parsed.rightTab === "generation" || parsed.rightTab === "history" || parsed.rightTab === "pregen" ? parsed.rightTab : "inspector",
       leftTreeFraction:
         typeof parsed.leftTreeFraction === "number" && parsed.leftTreeFraction >= 0.2 && parsed.leftTreeFraction <= 0.8
           ? parsed.leftTreeFraction
@@ -620,6 +624,17 @@ export interface AppState {
   imageStyle: string;
   setImageStyle: (style: string) => void;
 
+  /* Прегенерация (итерация 18, направление MapForge) */
+  /** id исполняющегося задания прегенерации; null — свободно. */
+  pregenActiveJobId: string | null;
+  /** Ошибка валидации формы прегенерации (показывается в панели). */
+  pregenError: string | null;
+  setPregenSpec: (spec: MapSpec) => void;
+  startPregenGeneration: () => Promise<void>;
+  cancelPregenGeneration: () => void;
+  /** Подставить спеку завершённой версии обратно в форму. */
+  repeatPregenVersion: (id: string) => void;
+
   /* Туман войны (итерация 7) */
   fogRadius: number;
   fogReveal: boolean;
@@ -682,8 +697,8 @@ export interface AppState {
   requestCameraZoom100: () => void;
 
   /* Раскладка UI (итерация 15): localStorage, не история проекта. */
-  rightTab: "inspector" | "generation" | "history";
-  setRightTab: (tab: "inspector" | "generation" | "history") => void;
+  rightTab: "inspector" | "generation" | "history" | "pregen";
+  setRightTab: (tab: "inspector" | "generation" | "history" | "pregen") => void;
   rightWidth: number;
   setRightWidth: (w: number) => void;
   rightCollapsed: boolean;
@@ -2083,6 +2098,85 @@ export const useAppStore = create<AppState>()((set, get) => {
         imageModelStatus: next.enabled ? "unknown" : "off",
       });
       saveImageModelSettings(next);
+    },
+
+    /* ---- Прегенерация (итерация 18, направление MapForge) ---- */
+
+    pregenActiveJobId: null,
+    pregenError: null,
+
+    setPregenSpec: (spec) => {
+      const { project } = get();
+      const pregen = project.pregen ?? { spec, versions: [] };
+      set({ project: { ...project, pregen: { ...pregen, spec } }, pregenError: null });
+    },
+
+    startPregenGeneration: async () => {
+      if (get().pregenActiveJobId) return;
+      const { project } = get();
+      const pregen = project.pregen ?? { spec: defaultMapSpec(), versions: [] };
+      let spec: MapSpec;
+      try {
+        spec = validateMapSpec(pregen.spec);
+      } catch (e) {
+        set({ pregenError: e instanceof SpecValidationError ? e.message : "Параметры прегенерации некорректны" });
+        return;
+      }
+      // Пустое зерно = случайное (UI-слой, вне ядра детерминизма).
+      const seed = spec.seed || `зерно-${Math.floor(Math.random() * 1e9).toString(36)}`;
+      const id = nextVersionId(pregen.versions.length, seed);
+      const nowIso = () => new Date().toISOString();
+      const job = createJob(id, spec, seed, nowIso());
+      pregenAbortFlag = false;
+      set({
+        pregenActiveJobId: id,
+        pregenError: null,
+        project: {
+          ...get().project,
+          pregen: { ...pregen, spec, versions: pushVersion(pregen.versions, job) },
+        },
+      });
+      const result = await runPipeline(job, {
+        onUpdate: (j) => {
+          const s = get();
+          const pg = s.project.pregen;
+          if (!pg) return; // проект сменился посреди генерации
+          set({ project: { ...s.project, pregen: { ...pg, versions: replaceVersion(pg.versions, j) } } });
+        },
+        shouldAbort: () => pregenAbortFlag,
+        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(ms, 200))),
+        now: nowIso,
+      });
+      {
+        const s = get();
+        const pg = s.project.pregen;
+        set({
+          pregenActiveJobId: null,
+          ...(pg
+            ? { project: { ...s.project, pregen: { ...pg, contents: { ...pg.contents, ...result.contents } } } }
+            : null),
+        });
+      }
+      const finalStatus = result.version.progress.status;
+      set({
+        status:
+          finalStatus === "failed"
+            ? `Прегенерация: ${result.version.error ?? "ошибка"}`
+            : finalStatus === "cancelled"
+              ? "Прегенерация отменена"
+              : "Прегенерация завершена",
+      });
+    },
+
+    cancelPregenGeneration: () => {
+      pregenAbortFlag = true;
+    },
+
+    repeatPregenVersion: (id) => {
+      const version = get().project.pregen?.versions.find((v) => v.id === id);
+      if (!version) return;
+      get().setPregenSpec(version.spec);
+      set({ status: "Параметры версии подставлены в форму" });
     },
 
     checkImageModelConnection: async () => {
@@ -3529,6 +3623,9 @@ export async function initApp(): Promise<void> {
 }
 
 let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Флаг отмены задания прегенерации (итерация 18): проверяется пайплайном. */
+let pregenAbortFlag = false;
 
 useAppStore.subscribe((state, prev) => {
   if (state.project === prev.project) return;

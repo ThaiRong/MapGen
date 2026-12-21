@@ -101,6 +101,12 @@ import {
 } from "../src/core/fog";
 import { projectForPlayer, clipPrimitiveForPlayer } from "../src/core/projection";
 import { clipByFogMask, clipPolygonToRect, clipPolylineToRect, revealedRectsForBBox } from "../src/core/fogClip";
+import { assertSafeArtifactName, buildProvenanceJson, buildRequestJson } from "../src/core/pregen/artifacts";
+import { createJob, markInterrupted, pushVersion } from "../src/core/pregen/jobs";
+import { runPipeline } from "../src/core/pregen/pipeline";
+import { tryValidatePregen } from "../src/core/pregen/persist";
+import { aspectMismatch, defaultMapSpec, tryValidateMapSpec, validateMapSpec } from "../src/core/pregen/validate";
+import { MAX_VERSIONS, SpecValidationError } from "../src/core/pregen/types";
 import {
   defaultGridSettings,
   formatRulerLength,
@@ -2935,5 +2941,171 @@ assert(projF7.primitives.length === 0, "F7: «скрыть всё» — прое
 pf7 = setMapFog(pf7, pf7.rootMapId, emptyFog());
 projF7 = projectForPlayer(pf7.maps[pf7.rootMapId], pf7.tokenStates);
 assert(projF7.primitives.length === 4, "F7: «раскрыть всё» — все примитивы целиком");
+
+/* ---------- Итерация 18: прегенерация (MapForge) ---------- */
+
+// 68.1 Дефолты валидны; каждое правило валидации ловится
+const spec18 = defaultMapSpec();
+assert(validateMapSpec(spec18).name === "Новая карта", "ит.18: дефолтная спека валидна");
+const expectSpecFail = (mutate: (s: ReturnType<typeof defaultMapSpec>) => void, field: string, msg: string) => {
+  const s = defaultMapSpec();
+  mutate(s);
+  try {
+    validateMapSpec(s);
+    assert(false, msg);
+  } catch (e) {
+    assert(e instanceof SpecValidationError && e.field === field, msg);
+  }
+};
+expectSpecFail((s) => { s.territory.widthKm = -5; }, "territory.widthKm", "ит.18: отрицательная ширина территории отклонена");
+expectSpecFail((s) => { s.output.widthPx = 0; }, "output.widthPx", "ит.18: нулевое разрешение отклонено");
+expectSpecFail((s) => { s.elevation.maxElevationM = 0; s.elevation.seaLevelM = 0; }, "elevation.maxElevationM", "ит.18: высота не выше уровня моря отклонена");
+expectSpecFail((s) => { s.settlements.minSize = 8; s.settlements.maxSize = 3; }, "settlements.minSize", "ит.18: minSize > maxSize отклонено");
+expectSpecFail((s) => { s.settlements.minSize = 11; }, "settlements.minSize", "ит.18: размер поселения >10 отклонён");
+expectSpecFail((s) => { s.water.landWaterRatio = 1; }, "water.landWaterRatio", "ит.18: полностью водная карта без флага отклонена");
+expectSpecFail((s) => { s.relief.strength = 1.5; }, "relief.strength", "ит.18: доля вне 0..1 отклонена");
+// Полностью водная с флагом — валидна
+{
+  const s = defaultMapSpec();
+  s.water.landWaterRatio = 1;
+  s.water.allowAllWater = true;
+  assert(tryValidateMapSpec(s) !== undefined, "ит.18: полностью водная с флагом валидна");
+}
+// 68.2 Соотношение сторон: mismatch — ошибка в strict, ок в fit
+{
+  const s = defaultMapSpec();
+  s.output.heightPx = s.output.widthPx; // квадрат при территории 120×80
+  assert(aspectMismatch(s), "ит.18: расхождение соотношения сторон обнаружено");
+  try {
+    validateMapSpec(s);
+    assert(false, "ит.18: strict-режим отклоняет расхождение сторон");
+  } catch (e) {
+    assert(e instanceof SpecValidationError && e.field === "output.aspectMode", "ит.18: strict-режим отклоняет расхождение сторон");
+  }
+  s.output.aspectMode = "fit";
+  assert(tryValidateMapSpec(s) !== undefined, "ит.18: fit-режим допускает расхождение сторон");
+  const t = defaultMapSpec();
+  assert(!aspectMismatch(t), "ит.18: дефолтные 4096×2731 ≈ 120×80 без расхождения");
+}
+// 68.3 Толерантная загрузка: битое → undefined, неизвестные поля игнорируются
+assert(tryValidateMapSpec("мусор") === undefined, "ит.18: битая спека отброшена");
+assert(tryValidateMapSpec({ ...defaultMapSpec(), unknownFutureField: 42 }) !== undefined, "ит.18: неизвестное поле игнорируется");
+assert(tryValidateMapSpec(undefined) === undefined, "ит.18: отсутствие спеки — undefined (миграция)");
+// 68.4 Модель заданий: createJob, прерывание, лимит версий
+const job18 = createJob("pg-1-x", defaultMapSpec(), "x", "2026-12-21T00:00:00.000Z");
+assert(job18.progress.status === "queued", "ит.18: новое задание в очереди");
+const interrupted = markInterrupted({ ...job18, progress: { status: "rendering", percent: 50, message: "x" } });
+assert(interrupted.progress.status === "failed" && interrupted.interrupted === true, "ит.18: нетерминальное задание помечено прерванным");
+const done18 = markInterrupted({ ...job18, progress: { status: "succeeded", percent: 100, message: "ok" } });
+assert(done18.progress.status === "succeeded" && done18.interrupted === undefined, "ит.18: завершённое задание прерыванием не трогается");
+{
+  let versions = [job18];
+  for (let i = 0; i < MAX_VERSIONS + 5; i += 1) {
+    versions = pushVersion(versions, { ...job18, id: `pg-${i + 2}` });
+  }
+  assert(versions.length === MAX_VERSIONS && versions[0].id === "pg-7", "ит.18: лимит версий вытесняет старые");
+}
+// 68.5 Полный mock-прогон пайплайна
+const runMock = (spec: ReturnType<typeof defaultMapSpec>, seed: string, abortAfterUpdates = Infinity) => {
+  let job = createJob(`pg-test-${seed}`, spec, seed, "2026-12-21T00:00:00.000Z");
+  let updates = 0;
+  return runPipeline(job, {
+    onUpdate: (j) => { job = j; updates += 1; },
+    shouldAbort: () => updates > abortAfterUpdates,
+    sleep: () => Promise.resolve(),
+    now: () => "2026-12-21T00:00:01.000Z",
+  });
+};
+const res18 = await runMock(defaultMapSpec(), "seed-18");
+assert(
+  res18.version.progress.status === "succeeded_with_warnings",
+  "ит.18: mock-пайплайн завершается с предупреждениями о заглушках",
+);
+{
+  const names = res18.version.artifacts.map((a) => a.name);
+  for (const required of ["dem_preview.png", "base_map.png", "final_map.png", "request.json", "stats.json", "provenance.json"]) {
+    assert(names.includes(required), `ит.18: артефакт ${required} создан`);
+  }
+  assert(
+    res18.version.artifacts.every((a) => Object.keys(res18.contents).includes(a.id)),
+    "ит.18: содержимое каждого артефакта записано",
+  );
+  assert(res18.version.warnings.length >= 4, "ит.18: предупреждения заглушек накапливаются");
+  assert(res18.version.finishedAt === "2026-12-21T00:00:01.000Z", "ит.18: время завершения инъектируется");
+}
+// request/provenance без секретов, путей и URL
+{
+  const req = buildRequestJson(defaultMapSpec(), "seed-18");
+  assert(req.includes("seed-18") && !req.includes("http://") && !req.includes("https://"), "ит.18: request.json без URL");
+  const prov = buildProvenanceJson(res18.version);
+  assert(
+    !prov.includes("http://") && !prov.includes("https://") && !prov.includes("C:\\") && !prov.toLowerCase().includes("api_key"),
+    "ит.18: provenance.json без секретов, путей и URL",
+  );
+}
+// 68.6 AI по умолчанию пропускается; при включённом mock — предупреждение
+{
+  const noAi = await runMock(defaultMapSpec(), "seed-noai");
+  assert(!noAi.version.warnings.some((w) => w.includes("AI-стилизация")), "ит.18: AI выключен — этап пропущен без предупреждения");
+  const withAi = defaultMapSpec();
+  withAi.ai.enabled = true;
+  const resAi = await runMock(withAi, "seed-ai");
+  assert(resAi.version.warnings.some((w) => w.includes("AI-стилизация")), "ит.18: AI включён — mock-предупреждение есть");
+}
+// 68.7 Отмена: статус cancelled, частичные артефакты помечены
+{
+  const resCancel = await runMock(defaultMapSpec(), "seed-cancel", 4);
+  assert(resCancel.version.progress.status === "cancelled", "ит.18: отмена — статус cancelled");
+  assert(
+    resCancel.version.artifacts.every((a) => a.note?.includes("задание отменено")),
+    "ит.18: частичные артефакты помечены отменой",
+  );
+}
+// 68.8 Воспроизводимость mock: тот же seed — те же имена и размеры
+{
+  const a = await runMock(defaultMapSpec(), "seed-repeat");
+  const b = await runMock(defaultMapSpec(), "seed-repeat");
+  const sig = (r: typeof a) => r.version.artifacts.map((x) => `${x.name}:${x.size}`).join("|");
+  assert(sig(a) === sig(b), "ит.18: повторный запуск с тем же seed воспроизводит структуру артефактов");
+}
+// 68.9 Path traversal отклоняется
+assert(assertSafeArtifactName("final_map.png") === "final_map.png", "ит.18: безопасное имя артефакта проходит");
+for (const bad of ["../secret", "a/b.png", "a\\b.png", "..", ".hidden", "a b.png"]) {
+  let rejected = false;
+  try {
+    assertSafeArtifactName(bad);
+  } catch {
+    rejected = true;
+  }
+  assert(rejected, `ит.18: имя «${bad}» отклонено (path traversal)`);
+}
+// 68.10 Сериализация в проект: roundtrip, прерывание, миграция
+{
+  let p18 = createProject("Итерация 18");
+  const running = { ...job18, progress: { status: "terrain" as const, percent: 30, message: "x" } };
+  p18 = {
+    ...p18,
+    pregen: {
+      spec: defaultMapSpec(),
+      versions: [running],
+      contents: { "pg-1-x/request.json": "{}" },
+    },
+  };
+  const round18 = deserializeProject(serializeProject(p18));
+  assert(round18.pregen !== undefined, "ит.18: pregen переживает сохранение");
+  assert(round18.pregen!.versions[0].interrupted === true && round18.pregen!.versions[0].progress.status === "failed", "ит.18: нетерминальное задание после загрузки — прервано");
+  assert(
+    round18.pregen!.contents !== undefined && Object.keys(round18.pregen!.contents!).length === 0,
+    "ит.18: содержимое-сирота без каталога вычищается",
+  );
+  const legacy18 = deserializeProject(serializeProject(createProject("Старый без прегенерации")));
+  assert(legacy18.pregen === undefined, "ит.18: старый проект без прегенерации открывается");
+}
+// 68.11 tryValidatePregen: битые версии отбрасываются, спека дефолтится
+{
+  const broken = tryValidatePregen({ spec: "мусор", versions: [{ nope: true }] });
+  assert(broken !== undefined && broken.spec.name === "Новая карта" && broken.versions.length === 0, "ит.18: битое состояние — дефолты, версии отброшены");
+  assert(tryValidatePregen(undefined) === undefined, "ит.18: отсутствие состояния — undefined");
+}
 
 console.log(`\nВсе ${passed} проверок пройдены`);

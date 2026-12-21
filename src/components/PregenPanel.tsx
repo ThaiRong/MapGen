@@ -1,0 +1,471 @@
+/**
+ * Панель прегенерации (итерация 18, направление MapForge): форма
+ * MapSpec по группам, запуск/отмена задания, прогресс, версии
+ * генераций. Численные этапы — заглушки пайплайна; редактор схемы —
+ * итерация 19. AI выключен по умолчанию. Интерфейс на русском.
+ */
+
+import { useState } from "react";
+import { aspectMismatch, defaultMapSpec } from "../core/pregen/validate";
+import { createCustomBiome, defaultBiomes } from "../core/pregen/biomesData";
+import { isTerminalStatus } from "../core/pregen/persist";
+import type { GenerationVersion, MapSpec } from "../core/pregen/types";
+import { useAppStore } from "../state/store";
+
+/** Подпись размера поселения (градация 1..10). */
+function settlementSizeLabel(size: number): string {
+  const labels: Record<number, string> = {
+    1: "1 — деревня (~10 домов)",
+    2: "2 — село",
+    3: "3 — посёлок",
+    4: "4 — маленький город",
+    5: "5 — город",
+    6: "6 — крупный город",
+    7: "7 — очень крупный город",
+    8: "8 — столица региона",
+    9: "9 — метрополис",
+    10: "10 — мегаполис",
+  };
+  return labels[size] ?? String(size);
+}
+
+export default function PregenPanel() {
+  const spec = useAppStore((s) => s.project.pregen?.spec) ?? defaultMapSpec();
+  const setSpec = useAppStore((s) => s.setPregenSpec);
+  const versions = useAppStore((s) => s.project.pregen?.versions) ?? [];
+  const activeJobId = useAppStore((s) => s.pregenActiveJobId);
+  const error = useAppStore((s) => s.pregenError);
+  const start = useAppStore((s) => s.startPregenGeneration);
+  const cancel = useAppStore((s) => s.cancelPregenGeneration);
+  const repeat = useAppStore((s) => s.repeatPregenVersion);
+
+  const patch = (p: Partial<MapSpec>) => setSpec({ ...spec, ...p });
+  const activeJob = versions.find((v) => v.id === activeJobId) ?? null;
+  const busy = activeJob !== null;
+
+  return (
+    <div className="gen-panel">
+      <div className="field">
+        <label>Название карты</label>
+        <input type="text" value={spec.name} onChange={(e) => patch({ name: e.target.value })} />
+      </div>
+      <div className="field">
+        <label>Зерно (пусто — случайное)</label>
+        <div style={{ display: "flex", gap: 6 }}>
+          <input type="text" value={spec.seed} onChange={(e) => patch({ seed: e.target.value })} />
+          <button
+            className="mini"
+            title="Случайное зерно"
+            onClick={() => patch({ seed: `зерно-${Math.floor(Math.random() * 1e9).toString(36)}` })}
+          >
+            🎲
+          </button>
+        </div>
+      </div>
+
+      <TerritorySection spec={spec} patch={patch} />
+      <ElevationSection spec={spec} patch={patch} />
+      <ReliefSection spec={spec} patch={patch} />
+      <WaterSection spec={spec} patch={patch} />
+      <CoverSection spec={spec} patch={patch} />
+      <BiomesSection spec={spec} patch={patch} />
+      <SettlementsSection spec={spec} patch={patch} />
+      <SketchSection spec={spec} patch={patch} />
+      <StyleSection spec={spec} patch={patch} />
+      <AiSection spec={spec} patch={patch} />
+
+      {error && <div className="hint" style={{ color: "var(--danger, #e06c75)" }}>{error}</div>}
+      {spec.output.aspectMode === "error" && aspectMismatch(spec) && (
+        <div className="hint">
+          Соотношение сторон территории и изображения различается — согласуйте размеры или выберите «вписать».
+        </div>
+      )}
+
+      <button className="primary" disabled={busy} onClick={() => void start()}>
+        {busy ? "Генерация…" : "Создать карту"}
+      </button>
+      {busy && activeJob && (
+        <button onClick={cancel}>Отменить</button>
+      )}
+
+      {activeJob && <JobStatusBlock job={activeJob} />}
+      <VersionsBlock versions={versions} activeJobId={activeJobId} onRepeat={repeat} />
+    </div>
+  );
+}
+
+/* ================= Секции формы ================= */
+
+function Slider({
+  label,
+  value,
+  onChange,
+  min = 0,
+  max = 1,
+  step = 0.05,
+}: {
+  label: string;
+  value: number;
+  onChange: (v: number) => void;
+  min?: number;
+  max?: number;
+  step?: number;
+}) {
+  return (
+    <div className="field">
+      <label>
+        {label}: {value}
+      </label>
+      <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} />
+    </div>
+  );
+}
+
+function NumberField({
+  label,
+  value,
+  onChange,
+  min,
+  max,
+  step = 1,
+  unit,
+}: {
+  label: string;
+  value: number;
+  onChange: (v: number) => void;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+}) {
+  return (
+    <div className="field">
+      <label>
+        {label}
+        {unit ? `, ${unit}` : ""}
+      </label>
+      <input
+        type="number"
+        value={value}
+        min={min}
+        max={max}
+        step={step}
+        onChange={(e) => onChange(Number(e.target.value))}
+      />
+    </div>
+  );
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <details open>
+      <summary style={{ cursor: "pointer", fontWeight: 600 }}>{title}</summary>
+      <div style={{ paddingLeft: 8 }}>{children}</div>
+    </details>
+  );
+}
+
+function TerritorySection({ spec, patch }: { spec: MapSpec; patch: (p: Partial<MapSpec>) => void }) {
+  const syncOutput = () => {
+    // Согласование: подогнать высоту изображения под соотношение территории.
+    const ratio = spec.territory.widthKm / spec.territory.heightKm;
+    patch({ output: { ...spec.output, heightPx: Math.max(16, Math.round(spec.output.widthPx / ratio)) } });
+  };
+  return (
+    <Section title="Территория и изображение">
+      <NumberField label="Ширина территории" unit="км" value={spec.territory.widthKm} min={0.1} onChange={(v) => patch({ territory: { ...spec.territory, widthKm: v } })} />
+      <NumberField label="Высота территории" unit="км" value={spec.territory.heightKm} min={0.1} onChange={(v) => patch({ territory: { ...spec.territory, heightKm: v } })} />
+      <NumberField label="Ширина изображения" unit="px" value={spec.output.widthPx} min={16} max={8192} onChange={(v) => patch({ output: { ...spec.output, widthPx: v } })} />
+      <NumberField label="Высота изображения" unit="px" value={spec.output.heightPx} min={16} max={8192} onChange={(v) => patch({ output: { ...spec.output, heightPx: v } })} />
+      <NumberField label="Внутренняя сетка" unit="ячеек макс." value={spec.output.internalGridMax} min={16} max={4096} onChange={(v) => patch({ output: { ...spec.output, internalGridMax: v } })} />
+      <div className="field">
+        <label>Соотношение сторон</label>
+        <select
+          className="select"
+          value={spec.output.aspectMode}
+          onChange={(e) => patch({ output: { ...spec.output, aspectMode: e.target.value === "fit" ? "fit" : "error" } })}
+        >
+          <option value="error">Ошибка при расхождении</option>
+          <option value="fit">Вписать (предупреждение)</option>
+        </select>
+      </div>
+      <button className="mini" onClick={syncOutput}>Согласовать изображение с территорией</button>
+    </Section>
+  );
+}
+
+function ElevationSection({ spec, patch }: { spec: MapSpec; patch: (p: Partial<MapSpec>) => void }) {
+  return (
+    <Section title="Высоты">
+      <NumberField label="Максимальная высота" unit="м" value={spec.elevation.maxElevationM} min={1} onChange={(v) => patch({ elevation: { ...spec.elevation, maxElevationM: v } })} />
+      <NumberField label="Уровень моря" unit="м" value={spec.elevation.seaLevelM} onChange={(v) => patch({ elevation: { ...spec.elevation, seaLevelM: v } })} />
+    </Section>
+  );
+}
+
+function ReliefSection({ spec, patch }: { spec: MapSpec; patch: (p: Partial<MapSpec>) => void }) {
+  return (
+    <Section title="Рельеф">
+      <Slider label="Сила рельефа" value={spec.relief.strength} onChange={(v) => patch({ relief: { ...spec.relief, strength: v } })} />
+      <Slider label="Шероховатость" value={spec.relief.roughness} onChange={(v) => patch({ relief: { ...spec.relief, roughness: v } })} />
+      <Slider label="Горы ↔ холмы" value={spec.relief.mountainsHillsRatio} onChange={(v) => patch({ relief: { ...spec.relief, mountainsHillsRatio: v } })} />
+      <NumberField label="Масштаб гор" unit="км" value={spec.relief.mountainScaleKm} min={0.1} onChange={(v) => patch({ relief: { ...spec.relief, mountainScaleKm: v } })} />
+      <NumberField label="Амплитуда равнин" unit="м" value={spec.relief.plainAmplitudeM} min={0} onChange={(v) => patch({ relief: { ...spec.relief, plainAmplitudeM: v } })} />
+    </Section>
+  );
+}
+
+function WaterSection({ spec, patch }: { spec: MapSpec; patch: (p: Partial<MapSpec>) => void }) {
+  return (
+    <Section title="Вода">
+      <Slider label="Доля воды" value={spec.water.landWaterRatio} onChange={(v) => patch({ water: { ...spec.water, landWaterRatio: v } })} />
+      <Slider label="Доля озёр среди воды" value={spec.water.lakeShare} onChange={(v) => patch({ water: { ...spec.water, lakeShare: v } })} />
+      <Slider label="Плотность рек" value={spec.water.riverDensity} onChange={(v) => patch({ water: { ...spec.water, riverDensity: v } })} />
+      <label className="field" style={{ display: "flex", gap: 6 }}>
+        <input type="checkbox" checked={spec.water.carveChannels} onChange={(e) => patch({ water: { ...spec.water, carveChannels: e.target.checked } })} />
+        Прорезать русла
+      </label>
+      <label className="field" style={{ display: "flex", gap: 6 }}>
+        <input type="checkbox" checked={spec.water.allowAllWater} onChange={(e) => patch({ water: { ...spec.water, allowAllWater: e.target.checked } })} />
+        Разрешить полностью водную карту
+      </label>
+    </Section>
+  );
+}
+
+function CoverSection({ spec, patch }: { spec: MapSpec; patch: (p: Partial<MapSpec>) => void }) {
+  return (
+    <Section title="Покров (вне биомов)">
+      <Slider label="Доля леса" value={spec.cover.forestShare} onChange={(v) => patch({ cover: { ...spec.cover, forestShare: v } })} />
+      <Slider label="Доля сухих территорий" value={spec.cover.dryShare} onChange={(v) => patch({ cover: { ...spec.cover, dryShare: v } })} />
+    </Section>
+  );
+}
+
+function BiomesSection({ spec, patch }: { spec: MapSpec; patch: (p: Partial<MapSpec>) => void }) {
+  const [newName, setNewName] = useState("");
+  const presets = defaultBiomes();
+  const available = [...presets.filter((b) => !spec.biomes.some((s) => s.id === b.id))];
+  const toggle = (id: string, on: boolean) => {
+    if (on) {
+      const preset = presets.find((b) => b.id === id);
+      if (preset) patch({ biomes: [...spec.biomes, { ...preset, params: { ...preset.params } }] });
+    } else {
+      patch({ biomes: spec.biomes.filter((b) => b.id !== id) });
+    }
+  };
+  const setWeight = (id: string, weight: number) => {
+    patch({ biomes: spec.biomes.map((b) => (b.id === id ? { ...b, weight } : b)) });
+  };
+  const addCustom = () => {
+    const name = newName.trim();
+    if (!name) return;
+    patch({ biomes: [...spec.biomes, createCustomBiome(`custom-${spec.biomes.length + 1}-${name}`, name)] });
+    setNewName("");
+  };
+  return (
+    <Section title="Биомы (пусто — нейтральный режим)">
+      {available.length > 0 && (
+        <div className="hint">Доступные предустановленные:</div>
+      )}
+      {available.map((b) => (
+        <label key={b.id} className="field" style={{ display: "flex", gap: 6 }}>
+          <input type="checkbox" checked={false} onChange={() => toggle(b.id, true)} />
+          {b.name}
+        </label>
+      ))}
+      {spec.biomes.map((b) => (
+        <div key={b.id} className="field">
+          <label style={{ display: "flex", gap: 6 }}>
+            <input type="checkbox" checked onChange={() => toggle(b.id, false)} />
+            {b.name} — вес: {b.weight.toFixed(2)}
+          </label>
+          <input type="range" min={0} max={1} step={0.05} value={b.weight} onChange={(e) => setWeight(b.id, Number(e.target.value))} />
+        </div>
+      ))}
+      <div style={{ display: "flex", gap: 6 }}>
+        <input type="text" placeholder="Название кастомного биома" value={newName} onChange={(e) => setNewName(e.target.value)} />
+        <button className="mini" onClick={addCustom}>Добавить</button>
+      </div>
+    </Section>
+  );
+}
+
+function SettlementsSection({ spec, patch }: { spec: MapSpec; patch: (p: Partial<MapSpec>) => void }) {
+  const s = spec.settlements;
+  return (
+    <Section title="Населённые пункты">
+      <NumberField label="Количество" value={s.count} min={0} max={10000} onChange={(v) => patch({ settlements: { ...s, count: v } })} />
+      <div className="field">
+        <label>Минимальный размер: {settlementSizeLabel(s.minSize)}</label>
+        <input type="range" min={1} max={10} step={1} value={s.minSize} onChange={(e) => patch({ settlements: { ...s, minSize: Number(e.target.value) } })} />
+      </div>
+      <div className="field">
+        <label>Максимальный размер: {settlementSizeLabel(s.maxSize)}</label>
+        <input type="range" min={1} max={10} step={1} value={s.maxSize} onChange={(e) => patch({ settlements: { ...s, maxSize: Number(e.target.value) } })} />
+      </div>
+      <label className="field" style={{ display: "flex", gap: 6 }}>
+        <input type="checkbox" checked={s.placement.nearWater} onChange={(e) => patch({ settlements: { ...s, placement: { ...s.placement, nearWater: e.target.checked } } })} />
+        У воды
+      </label>
+      <label className="field" style={{ display: "flex", gap: 6 }}>
+        <input type="checkbox" checked={s.placement.nearRivers} onChange={(e) => patch({ settlements: { ...s, placement: { ...s.placement, nearRivers: e.target.checked } } })} />
+        У рек
+      </label>
+      <NumberField label="Минимальное расстояние" unit="км" value={s.placement.minDistanceKm} min={0} onChange={(v) => patch({ settlements: { ...s, placement: { ...s.placement, minDistanceKm: v } } })} />
+      <label className="field" style={{ display: "flex", gap: 6 }}>
+        <input type="checkbox" checked={s.namesEnabled} onChange={(e) => patch({ settlements: { ...s, namesEnabled: e.target.checked } })} />
+        Генерировать названия (позже)
+      </label>
+    </Section>
+  );
+}
+
+function SketchSection({ spec, patch }: { spec: MapSpec; patch: (p: Partial<MapSpec>) => void }) {
+  return (
+    <Section title="Схема-набросок">
+      <label className="field" style={{ display: "flex", gap: 6 }}>
+        <input type="checkbox" checked={spec.sketch.enabled} onChange={(e) => patch({ sketch: { ...spec.sketch, enabled: e.target.checked, source: e.target.checked ? "drawn" : null } })} />
+        Использовать грубую схему
+      </label>
+      {spec.sketch.enabled && <div className="hint">Редактор схемы — итерация 19; приоритет: схема ограничивает генерацию.</div>}
+    </Section>
+  );
+}
+
+function StyleSection({ spec, patch }: { spec: MapSpec; patch: (p: Partial<MapSpec>) => void }) {
+  const st = spec.style;
+  const flag = (key: "showHillshade" | "showHypsometry" | "showForest" | "showLegend" | "showScaleBar" | "showNorthArrow", label: string) => (
+    <label key={key} className="field" style={{ display: "flex", gap: 6 }}>
+      <input type="checkbox" checked={st[key]} onChange={(e) => patch({ style: { ...st, [key]: e.target.checked } })} />
+      {label}
+    </label>
+  );
+  return (
+    <Section title="Оформление">
+      <div className="field">
+        <label>Интервал горизонталей</label>
+        <select
+          className="select"
+          value={st.contourIntervalM === "auto" ? "auto" : String(st.contourIntervalM)}
+          onChange={(e) => patch({ style: { ...st, contourIntervalM: e.target.value === "auto" ? "auto" : Number(e.target.value) } })}
+        >
+          <option value="auto">авто</option>
+          {[20, 50, 100, 200, 500].map((v) => (
+            <option key={v} value={v}>{v} м</option>
+          ))}
+        </select>
+      </div>
+      {flag("showHillshade", "Отмывка рельефа")}
+      {flag("showHypsometry", "Гипсометрия")}
+      {flag("showForest", "Лес")}
+      {flag("showLegend", "Легенда")}
+      {flag("showScaleBar", "Масштабная линейка")}
+      {flag("showNorthArrow", "Северная стрелка")}
+    </Section>
+  );
+}
+
+function AiSection({ spec, patch }: { spec: MapSpec; patch: (p: Partial<MapSpec>) => void }) {
+  const ai = spec.ai;
+  return (
+    <Section title="AI-стилизация (по умолчанию выключена)">
+      <label className="field" style={{ display: "flex", gap: 6 }}>
+        <input type="checkbox" checked={ai.enabled} onChange={(e) => patch({ ai: { ...ai, enabled: e.target.checked } })} />
+        Включить AI
+      </label>
+      {ai.enabled && (
+        <>
+          <div className="field">
+            <label>Провайдер</label>
+            <select className="select" value={ai.provider} onChange={(e) => patch({ ai: { ...ai, provider: e.target.value === "local" ? "local" : e.target.value === "external" ? "external" : "mock" } })}>
+              <option value="mock">mock (тест)</option>
+              <option value="local">локальный HTTP-сервис</option>
+              <option value="external">внешний сервис</option>
+            </select>
+          </div>
+          {ai.provider === "external" && (
+            <div className="hint">Внимание: данные покидают локальную машину (подключение — в следующих итерациях).</div>
+          )}
+          <Slider label="Сила стилизации" value={ai.strength} onChange={(v) => patch({ ai: { ...ai, strength: v } })} />
+          <label className="field" style={{ display: "flex", gap: 6 }}>
+            <input type="checkbox" checked={ai.useControlImages} onChange={(e) => patch({ ai: { ...ai, useControlImages: e.target.checked } })} />
+            Управляющие изображения
+          </label>
+        </>
+      )}
+    </Section>
+  );
+}
+
+/* ================= Статус и версии ================= */
+
+const STAGE_LABELS: Record<string, string> = {
+  queued: "В очереди",
+  validating: "Проверка параметров",
+  terrain: "Рельеф",
+  hydrology: "Гидрография",
+  rendering: "Рендер",
+  ai_stylization: "AI-стилизация",
+  compositing: "Компоновка",
+  exporting: "Экспорт",
+  succeeded: "Готово",
+  succeeded_with_warnings: "Готово с предупреждениями",
+  failed: "Ошибка",
+  cancelled: "Отменено",
+};
+
+function JobStatusBlock({ job }: { job: GenerationVersion }) {
+  const percent = job.progress.percent;
+  return (
+    <div className="field">
+      <div>
+        {STAGE_LABELS[job.progress.status] ?? job.progress.status}
+        {percent !== null ? ` — ${percent}%` : ""}
+      </div>
+      <div style={{ height: 6, background: "var(--border, #444)", borderRadius: 3, overflow: "hidden" }}>
+        <div style={{ width: `${percent ?? 0}%`, height: "100%", background: "var(--accent, #61afef)", transition: "width 0.2s" }} />
+      </div>
+      {job.warnings.length > 0 && (
+        <div className="hint">
+          {job.warnings.map((w, i) => (
+            <div key={i}>⚠ {w}</div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function VersionsBlock({
+  versions,
+  activeJobId,
+  onRepeat,
+}: {
+  versions: GenerationVersion[];
+  activeJobId: string | null;
+  onRepeat: (id: string) => void;
+}) {
+  if (versions.length === 0) return null;
+  const ordered = [...versions].reverse();
+  return (
+    <Section title={`Версии генераций (${versions.length})`}>
+      {ordered.map((v) => (
+        <div key={v.id} className="field" style={{ borderTop: "1px solid var(--border, #444)", paddingTop: 4 }}>
+          <div>
+            <strong>{v.spec.name}</strong> · зерно: {v.seed}
+          </div>
+          <div className="hint">
+            {STAGE_LABELS[v.progress.status] ?? v.progress.status}
+            {v.interrupted ? " (прервано перезапуском)" : ""} · артефактов: {v.artifacts.length}
+            {v.warnings.length > 0 ? ` · предупреждений: ${v.warnings.length}` : ""}
+          </div>
+          {v.error && <div className="hint" style={{ color: "var(--danger, #e06c75)" }}>{v.error}</div>}
+          {isTerminalStatus(v.progress.status) && v.id !== activeJobId && (
+            <button className="mini" onClick={() => onRepeat(v.id)}>Повторить параметры</button>
+          )}
+        </div>
+      ))}
+    </Section>
+  );
+}
