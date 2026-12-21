@@ -107,7 +107,16 @@ import { bytesToBase64, runPipeline } from "../src/core/pregen/pipeline";
 import { demToRgba } from "../src/core/pregen/demPreview";
 import { tryValidatePregen } from "../src/core/pregen/persist";
 import { aspectMismatch, defaultMapSpec, tryValidateMapSpec, validateMapSpec } from "../src/core/pregen/validate";
-import { assertDemFinite, generateDem, TERRAIN_ALGO_VERSION } from "../src/core/pregen/terrain";
+import { assertDemFinite, demGridSize, generateDem, TERRAIN_ALGO_VERSION } from "../src/core/pregen/terrain";
+import {
+  buildSketchMasks,
+  classifyRgba,
+  resizeMaskNearest,
+  SKETCH_CLASS,
+  SKETCH_PALETTE,
+  sketchClassesToRgba,
+  sketchWarnings,
+} from "../src/core/pregen/sketch";
 import { MAX_VERSIONS, SpecValidationError } from "../src/core/pregen/types";
 import {
   defaultGridSettings,
@@ -3276,6 +3285,221 @@ const demSpec = (gridMax = 256) => {
   generateDem(demSpec(2048), "seed-timing");
   const elapsed = performance.now() - t0;
   console.log(`ит.20: генерация DEM 2048² заняла ${elapsed.toFixed(0)} мс`);
+}
+
+/* ---------- Итерация 19: семантическая схема ---------- */
+
+/** Синтетическая схема 16×16: левая половина — вода, верх правой — горы. */
+const SKETCH_TEST_W = 16;
+const SKETCH_TEST_H = 16;
+const makeTestSketchRgba = (): Uint8ClampedArray => {
+  const rgba = new Uint8ClampedArray(SKETCH_TEST_W * SKETCH_TEST_H * 4);
+  const put = (i: number, rgb: [number, number, number]) => {
+    rgba[i * 4] = rgb[0];
+    rgba[i * 4 + 1] = rgb[1];
+    rgba[i * 4 + 2] = rgb[2];
+    rgba[i * 4 + 3] = 255;
+  };
+  const landRgb = SKETCH_PALETTE.find((p) => p.id === SKETCH_CLASS.land)!.rgb;
+  const waterRgb = SKETCH_PALETTE.find((p) => p.id === SKETCH_CLASS.water)!.rgb;
+  const mountainRgb = SKETCH_PALETTE.find((p) => p.id === SKETCH_CLASS.mountain)!.rgb;
+  for (let y = 0; y < SKETCH_TEST_H; y += 1) {
+    for (let x = 0; x < SKETCH_TEST_W; x += 1) {
+      const i = y * SKETCH_TEST_W + x;
+      if (x < SKETCH_TEST_W / 2) put(i, waterRgb);
+      else if (y < SKETCH_TEST_H / 2) put(i, mountainRgb);
+      else put(i, landRgb);
+    }
+  }
+  return rgba;
+};
+
+/** Маски тестовой схемы на сетке DEM спеки. */
+const testSketchMasks = (spec: ReturnType<typeof defaultMapSpec>) => {
+  const classification = classifyRgba(makeTestSketchRgba(), SKETCH_TEST_W, SKETCH_TEST_H);
+  const grid = demGridSize(spec);
+  const resized = resizeMaskNearest(classification.classIndex, SKETCH_TEST_W, SKETCH_TEST_H, grid.width, grid.height);
+  return buildSketchMasks(resized, grid.width, grid.height, classification.shares.uncertain, classification.shares);
+};
+
+// 70.1 Классификация точных цветов палитры
+{
+  const n = SKETCH_PALETTE.length;
+  const rgba = new Uint8ClampedArray(n * 4);
+  SKETCH_PALETTE.forEach((p, i) => {
+    rgba[i * 4] = p.rgb[0];
+    rgba[i * 4 + 1] = p.rgb[1];
+    rgba[i * 4 + 2] = p.rgb[2];
+    rgba[i * 4 + 3] = 255;
+  });
+  const c = classifyRgba(rgba, n, 1);
+  SKETCH_PALETTE.forEach((p, i) => {
+    assert(c.classIndex[i] === p.id, `ит.19: точный цвет «${p.label}» классифицирован верно`);
+  });
+}
+// 70.2 Прозрачный пиксель — суша; далёкий цвет — uncertain; близкий — допускается
+{
+  const rgba = new Uint8ClampedArray(3 * 4);
+  // прозрачный
+  rgba[3] = 0;
+  // маджента — далеко от всех цветов палитры
+  rgba[4] = 255; rgba[5] = 0; rgba[6] = 255; rgba[7] = 255;
+  // почти вода (в пределах допуска)
+  rgba[8] = 0x35; rgba[9] = 0x84; rgba[10] = 0xe9; rgba[11] = 255;
+  const c = classifyRgba(rgba, 3, 1);
+  assert(c.classIndex[0] === SKETCH_CLASS.land, "ит.19: прозрачный пиксель — суша");
+  assert(c.classIndex[1] === SKETCH_CLASS.uncertain, "ит.19: далёкий цвет — uncertain, не молча в ближайший класс");
+  assert(c.classIndex[2] === SKETCH_CLASS.water, "ит.19: цвет в пределах допуска классифицирован");
+}
+// 70.3 resizeMaskNearest: без смешивания классов
+{
+  const src = new Uint8Array([1, 2, 3, 4]); // 2×2
+  const dst = resizeMaskNearest(src, 2, 2, 4, 4);
+  assert(dst.length === 16, "ит.19: resize до 4×4");
+  assert(dst[0] === 1 && dst[3] === 2 && dst[12] === 3 && dst[15] === 4, "ит.19: nearest-блоки сохраняют классы");
+  assert(Array.from(dst).every((v) => v >= 1 && v <= 4), "ит.19: классы не смешиваются");
+}
+// 70.4 buildSketchMasks + sketchWarnings
+{
+  const c = classifyRgba(makeTestSketchRgba(), SKETCH_TEST_W, SKETCH_TEST_H);
+  assert(Math.abs(c.shares.water - 0.5) < 1e-9 && Math.abs(c.shares.mountain - 0.25) < 1e-9, "ит.19: доли классов верны");
+  const masks = buildSketchMasks(c.classIndex, SKETCH_TEST_W, SKETCH_TEST_H, c.shares.uncertain, c.shares);
+  assert(masks.waterMask[0] === 1 && masks.mountainMask[SKETCH_TEST_W - 1] === 1 && masks.landMask[SKETCH_TEST_W * SKETCH_TEST_H - 1] === 1, "ит.19: маски построены по классам");
+  const noWarn = sketchWarnings(c.shares);
+  assert(!noWarn.some((w) => w.includes("не распознаны")), "ит.19: чистая схема — без предупреждения о неоднозначных");
+  const bad = { land: 0.5, water: 0, mountain: 0, forest: 0, dry: 0, uncertain: 0.5 };
+  const warns = sketchWarnings(bad);
+  assert(warns.some((w) => w.includes("не распознаны")), "ит.19: доля uncertain выше порога — предупреждение");
+  assert(warns.some((w) => w.includes("вода не нарисована")), "ит.19: отсутствие воды — информационное предупреждение");
+}
+// 70.5 Диагностический RGBA: uncertain — маджента
+{
+  const idx = new Uint8Array([SKETCH_CLASS.water, SKETCH_CLASS.uncertain]);
+  const rgba = sketchClassesToRgba(idx, 2, 1);
+  assert(rgba[0] === 0x2f && rgba[4] === 0xff && rgba[5] === 0 && rgba[6] === 0xff, "ит.19: диагностика классов, uncertain — маджента");
+}
+// 70.6 Маски в DEM: принудительная вода на seaLevelM, горы выше суши схемы
+{
+  const spec = demSpec(128);
+  spec.relief.mountainsHillsRatio = 1;
+  spec.relief.strength = 1;
+  const masks = testSketchMasks(spec);
+  const r = generateDem(spec, "seed-sketch", masks);
+  assertDemFinite(r.dem);
+  for (let i = 0; i < r.dem.length; i += 1) {
+    if (masks.waterMask[i] === 1) {
+      assert(r.waterMask[i] === 1 && r.dem[i] === spec.elevation.seaLevelM, "ит.19: вода схемы принудительно на seaLevelM");
+    }
+  }
+  const meanOver = (pred: (i: number) => boolean): number => {
+    let sum = 0;
+    let n = 0;
+    for (let i = 0; i < r.dem.length; i += 1) {
+      if (pred(i)) {
+        sum += r.dem[i];
+        n += 1;
+      }
+    }
+    return n > 0 ? sum / n : 0;
+  };
+  const mountainMean = meanOver((i) => masks.mountainMask[i] === 1);
+  const landMean = meanOver((i) => masks.landMask[i] === 1 && r.waterMask[i] === 0);
+  assert(mountainMean > landMean, `ит.19: горы схемы выше равнин (${mountainMean.toFixed(0)} > ${landMean.toFixed(0)})`);
+  assert(r.stats.sketch !== null && Math.abs(r.stats.sketch.waterShare - 0.5) < 1e-9, "ит.19: stats.sketch заполнен");
+}
+// 70.7 Пустой квантильный пул: схема из жёстких классов (вода+суша)
+{
+  const spec = demSpec(64);
+  const grid = demGridSize(spec);
+  const n = grid.width * grid.height;
+  const onlyHard = {
+    width: grid.width,
+    height: grid.height,
+    waterMask: new Uint8Array(n).map((_, i) => (i % 2 === 0 ? 1 : 0)),
+    landMask: new Uint8Array(n).map((_, i) => (i % 2 === 0 ? 0 : 1)),
+    mountainMask: new Float32Array(n),
+    forestMask: new Float32Array(n),
+    dryMask: new Float32Array(n),
+    uncertainShare: 0,
+    shares: { land: 0.5, water: 0.5, mountain: 0, forest: 0, dry: 0, uncertain: 0 },
+  };
+  const r = generateDem(spec, "seed-hardpool", onlyHard);
+  assertDemFinite(r.dem);
+  assert(r.stats.waterShare === 0.5, "ит.19: пустой пул — вода только принудительная");
+}
+// 70.8 Детерминизм со схемой
+{
+  const spec = demSpec(64);
+  const masksA = testSketchMasks(spec);
+  const masksB = testSketchMasks(spec);
+  const a = generateDem(spec, "seed-skdet", masksA);
+  const b = generateDem(spec, "seed-skdet", masksB);
+  let same = true;
+  for (let i = 0; i < a.dem.length; i += 1) if (a.dem[i] !== b.dem[i]) same = false;
+  assert(same, "ит.19: та же схема + seed = тот же DEM");
+}
+// 70.9 Полный прогон пайплайна со схемой
+{
+  const spec = defaultMapSpec();
+  spec.output.internalGridMax = 128;
+  spec.sketch.enabled = true;
+  spec.sketch.source = "drawn";
+  let job = createJob("pg-sketch-1", spec, "seed-psk", "2026-12-21T00:00:00.000Z");
+  const res = await runPipeline(job, {
+    onUpdate: (j) => { job = j; },
+    shouldAbort: () => false,
+    sleep: () => Promise.resolve(),
+    now: () => "2026-12-21T00:00:01.000Z",
+    encodePng: (rgba, w, h) => `data:image/png;fake,${w}x${h}:${rgba.length}`,
+    sketch: { dataUrl: "data:image/png;fake,sketch", width: SKETCH_TEST_W, height: SKETCH_TEST_H },
+    decodeSketchImage: () =>
+      Promise.resolve({ rgba: makeTestSketchRgba(), width: SKETCH_TEST_W, height: SKETCH_TEST_H }),
+  });
+  const names = res.version.artifacts.map((a) => a.name);
+  assert(names.includes("sketch_classes.png") && names.includes("sketch_stats.json"), "ит.19: артефакты схемы созданы");
+  const classes = res.version.artifacts.find((a) => a.name === "sketch_classes.png")!;
+  assert(res.contents[classes.id] !== PLACEHOLDER_PNG_DATAURL, "ит.19: sketch_classes.png — реальный рендер");
+  const skStatsArt = res.version.artifacts.find((a) => a.name === "sketch_stats.json")!;
+  const skStats = JSON.parse(res.contents[skStatsArt.id]) as { shares: { water: number } };
+  assert(Math.abs(skStats.shares.water - 0.5) < 1e-9, "ит.19: sketch_stats.json численный");
+  const tStats = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "terrain_stats.json")!.id]) as { sketch: unknown };
+  assert(tStats.sketch !== null, "ит.19: terrain_stats содержит блок sketch");
+}
+// 70.10 Схема включена, но не нарисована — предупреждение, генерация без масок
+{
+  const spec = defaultMapSpec();
+  spec.output.internalGridMax = 64;
+  spec.sketch.enabled = true;
+  let job = createJob("pg-sketch-empty", spec, "seed-psk2", "2026-12-21T00:00:00.000Z");
+  const res = await runPipeline(job, {
+    onUpdate: (j) => { job = j; },
+    shouldAbort: () => false,
+    sleep: () => Promise.resolve(),
+    now: () => "2026-12-21T00:00:01.000Z",
+    encodePng: (rgba, w, h) => `data:image/png;fake,${w}x${h}:${rgba.length}`,
+    sketch: null,
+  });
+  assert(res.version.warnings.some((w) => w.includes("не нарисована")), "ит.19: включённая пустая схема — честное предупреждение");
+  assert(res.version.progress.status !== "failed", "ит.19: пустая схема — не сбой");
+}
+// 70.11 Persist: схема переживает roundtrip, битая отбрасывается
+{
+  let p19 = createProject("Итерация 19");
+  p19 = {
+    ...p19,
+    pregen: {
+      spec: defaultMapSpec(),
+      versions: [],
+      contents: {},
+      sketch: { dataUrl: "data:image/png;base64,AAA", width: 512, height: 512, updatedAt: "2026-12-21T00:00:00.000Z" },
+    },
+  };
+  const round19 = deserializeProject(serializeProject(p19));
+  assert(round19.pregen?.sketch?.width === 512, "ит.19: схема переживает сохранение");
+  const broken = tryValidatePregen({ spec: defaultMapSpec(), versions: [], sketch: { dataUrl: "not-a-png", width: -1 } });
+  assert(broken !== undefined && broken.sketch === undefined, "ит.19: битая схема отброшена, проект не уронен");
+  const legacy19 = tryValidatePregen({ spec: defaultMapSpec(), versions: [] });
+  assert(legacy19 !== undefined && legacy19.sketch === undefined, "ит.19: отсутствие схемы — undefined (миграция)");
 }
 
 console.log(`\nВсе ${passed} проверок пройдены`);

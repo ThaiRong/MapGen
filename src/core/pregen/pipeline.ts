@@ -29,8 +29,15 @@ import {
 import { advance, cancelJob, failJob, finishJob, warn, withArtifact } from "./jobs";
 import { validateMapSpec } from "./validate";
 import { demToRgba } from "./demPreview";
-import { generateDem } from "./terrain";
+import { demGridSize, generateDem } from "./terrain";
 import type { DemStats } from "./terrain";
+import {
+  buildSketchMasks,
+  classifyRgba,
+  resizeMaskNearest,
+  sketchClassesToRgba,
+  sketchWarnings,
+} from "./sketch";
 import type { GenerationVersion, PipelineStage } from "./types";
 
 export interface PipelineHooks {
@@ -48,6 +55,16 @@ export interface PipelineHooks {
    * честным предупреждением (так ядро остаётся тестируемым в Node).
    */
   encodePng?: (rgba: Uint8ClampedArray, width: number, height: number) => string;
+  /**
+   * Схема-набросок запуска (итерация 19): dataUrl растра из проекта.
+   * null/отсутствует — генерация без масок (поведение итерации 20).
+   */
+  sketch?: { dataUrl: string; width: number; height: number } | null;
+  /**
+   * Декодирование PNG dataUrl схемы в RGBA (canvas UI-слоя). Ядро
+   * dataUrl не парсит; без декодера схема не применяется (предупреждение).
+   */
+  decodeSketchImage?: (dataUrl: string) => Promise<{ rgba: Uint8ClampedArray; width: number; height: number }>;
 }
 
 export class PipelineCancelled extends Error {
@@ -152,9 +169,56 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
     update(withArtifact(current, artifact.meta));
   };
 
-  /** Настоящий этап рельефа (итерация 20): DEM → артефакты. */
-  const runTerrainStage = (): void => {
-    const result = generateDem(current.spec, current.seed);
+  /** Настоящий этап рельефа (итерации 19–20): DEM → артефакты. */
+  const runTerrainStage = async (): Promise<void> => {
+    // Итерация 19: маски схемы-наброска (priority="mask").
+    let sketchMasks: ReturnType<typeof buildSketchMasks> | undefined;
+    if (current.spec.sketch.enabled) {
+      const sketchData = hooks.sketch?.dataUrl ? hooks.sketch : null;
+      if (!sketchData || !hooks.decodeSketchImage) {
+        update(
+          warn(
+            current,
+            "Схема-набросок включена, но не нарисована (или декодер недоступен) — генерация без масок",
+          ),
+        );
+      } else {
+        const decoded = await hooks.decodeSketchImage(sketchData.dataUrl);
+        const classification = classifyRgba(decoded.rgba, decoded.width, decoded.height);
+        for (const w of sketchWarnings(classification.shares)) {
+          update(warn(current, w));
+        }
+        const grid = demGridSize(current.spec);
+        const resized = resizeMaskNearest(
+          classification.classIndex,
+          decoded.width,
+          decoded.height,
+          grid.width,
+          grid.height,
+        );
+        sketchMasks = buildSketchMasks(resized, grid.width, grid.height, classification.shares.uncertain, classification.shares);
+        // Диагностика классов — в разрешении источника схемы.
+        const diagRgba = sketchClassesToRgba(classification.classIndex, decoded.width, decoded.height);
+        if (hooks.encodePng) {
+          addArtifact("sketch_classes.png", "png", hooks.encodePng(diagRgba, decoded.width, decoded.height));
+        }
+        addArtifact(
+          "sketch_stats.json",
+          "json",
+          JSON.stringify(
+            {
+              source: { width: decoded.width, height: decoded.height },
+              grid: { width: grid.width, height: grid.height },
+              shares: classification.shares,
+              warnings: sketchWarnings(classification.shares),
+            },
+            null,
+            2,
+          ),
+        );
+      }
+    }
+    const result = generateDem(current.spec, current.seed, sketchMasks);
     terrainStats = result.stats;
     const rgba = demToRgba(
       result.dem,
@@ -194,7 +258,7 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
       const warning = STUB_WARNING[def.stage];
       if (warning) update(warn(current, warning));
       if (def.stage === "terrain") {
-        runTerrainStage();
+        await runTerrainStage();
         continue;
       }
       for (const a of def.artifacts) {

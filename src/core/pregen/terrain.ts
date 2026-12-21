@@ -28,11 +28,19 @@
  *    сохраняются).
  * 8. Финальная нормализация: максимум суши = maxElevationM в пределах
  *    ELEVATION_TOLERANCE; вода не трогается.
+ *
+ * Итерация 19 (priority="mask", sketch.ts): необязательные маски схемы
+ * на сетке DEM — вода/суша схемы принудительны (исключены из
+ * квантильного пула), горная маска масштабирует амплитуду:
+ * amp_final = clamp01(baseAmp × (0.2 + 0.8 × mountainMask)) — схема
+ * направляет, поле горности сохраняет вариативность. Лес/сухость на
+ * рельеф не влияют (покров — итерация 22), проходят в stats.
  */
 
 import { fbm2, ridgedFbm2 } from "../generation/noise";
 import { hashSeed } from "../generation/rng";
 import type { MapSpec } from "./types";
+import type { SketchGridMasks } from "./sketch";
 
 export const TERRAIN_ALGO_VERSION = "20.1";
 /** Допуск финальной нормализации максимума суши (0.5%). */
@@ -56,6 +64,14 @@ export interface DemStats {
   elevationError: number | null;
   /** Упрощение итерации 20: биомы применены глобально (без масок). */
   biomesAppliedGlobally: boolean;
+  /** Итерация 19: применённые маски схемы (null — схема не использовалась). */
+  sketch: {
+    waterShare: number;
+    mountainShare: number;
+    forestShare: number;
+    dryShare: number;
+    uncertainShare: number;
+  } | null;
 }
 
 export interface DemResult {
@@ -109,16 +125,29 @@ function biomeModifiers(spec: MapSpec): { reliefScale: number; moistureShift: nu
   return { reliefScale: 2 * (relief / w), moistureShift: moisture / w - 0.5 };
 }
 
-/**
- * Генерирует DEM по спецификации. Полностью водная карта допускается
- * только при water.allowAllWater (отсечено валидацией при ratio=1).
- */
-export function generateDem(spec: MapSpec, seed: string): DemResult {
+/** Размер внутренней сетки DEM по спецификации (без генерации). */
+export function demGridSize(spec: MapSpec): { width: number; height: number } {
   const gridMax = spec.output.internalGridMax;
   const ratio = spec.territory.widthKm / spec.territory.heightKm;
   const width = ratio >= 1 ? gridMax : Math.max(16, Math.round(gridMax * ratio));
   const height = ratio >= 1 ? Math.max(16, Math.round(gridMax / ratio)) : gridMax;
+  return { width, height };
+}
+
+/**
+ * Генерирует DEM по спецификации. Полностью водная карта допускается
+ * только при water.allowAllWater (отсечено валидацией при ratio=1).
+ * sketch (итерация 19) — маски схемы на сетке DEM; priority="mask".
+ */
+export function generateDem(spec: MapSpec, seed: string, sketch?: SketchGridMasks): DemResult {
+  const { width, height } = demGridSize(spec);
   const cellSizeKm = spec.territory.widthKm / width;
+
+  if (sketch && (sketch.width !== width || sketch.height !== height)) {
+    throw new DemError(
+      `Маски схемы ${sketch.width}×${sketch.height} не совпадают с сеткой DEM ${width}×${height}`,
+    );
+  }
 
   const s = hashSeed(seed);
   const { reliefScale, moistureShift } = biomeModifiers(spec);
@@ -146,10 +175,15 @@ export function generateDem(spec: MapSpec, seed: string): DemResult {
       // Горное поле (низкочастотное) — непрерывная амплитуда.
       const m = fbm2(wx * mountainFreq * 0.35, wy * mountainFreq * 0.35, s + 303, 3);
       mountainField[i] = m;
-      const amp =
+      let amp =
         mountainRatio <= 0
           ? 0
           : clamp01((m - (1 - mountainRatio)) / Math.max(mountainRatio, 1e-6));
+      // Итерация 19: горная маска схемы масштабирует амплитуду
+      // (схема направляет, поле горности сохраняет вариативность).
+      if (sketch && amp > 0) {
+        amp = clamp01(amp * (0.2 + 0.8 * sketch.mountainMask[i]));
+      }
       const plain = fbm2(wx * plainFreq, wy * plainFreq, s + 404, octaves);
       const ridged =
         amp > 0
@@ -160,18 +194,35 @@ export function generateDem(spec: MapSpec, seed: string): DemResult {
   }
 
   // Порог воды — квантиль поля (с поправкой на влажность биомов).
-  const sorted = new Float32Array(raw).sort();
+  // Итерация 19: принудительные вода/суша схемы исключены из пула;
+  // пустой пул — порог не нужен (вода только принудительная).
   const waterShareTarget = clamp01(spec.water.landWaterRatio + moistureShift * 0.2);
-  const threshold = quantile(sorted, waterShareTarget);
+  let threshold: number;
+  if (sketch) {
+    const pool: number[] = [];
+    for (let i = 0; i < n; i += 1) {
+      if (sketch.waterMask[i] === 0 && sketch.landMask[i] === 0) pool.push(raw[i]);
+    }
+    pool.sort((a, b) => a - b);
+    threshold = pool.length > 0 ? quantile(new Float32Array(pool), waterShareTarget) : -Infinity;
+  } else {
+    const sorted = new Float32Array(raw).sort();
+    threshold = quantile(sorted, waterShareTarget);
+  }
 
   const dem = new Float32Array(n);
   const waterMask = new Uint8Array(n);
   for (let i = 0; i < n; i += 1) {
-    if (raw[i] <= threshold) {
+    const forcedWater = sketch !== undefined && sketch.waterMask[i] === 1;
+    const forcedLand = sketch !== undefined && sketch.landMask[i] === 1;
+    if (forcedWater || (!forcedLand && raw[i] <= threshold)) {
       waterMask[i] = 1;
       dem[i] = sea;
     } else {
-      dem[i] = raw[i] - threshold + sea;
+      // Принудительная суша не опускается ниже уровня моря; при пустом
+      // пуле (threshold = -Infinity) высоты считаются от нуля поля.
+      const base = threshold === -Infinity ? 0 : threshold;
+      dem[i] = sea + Math.max(0, raw[i] - base);
     }
   }
 
@@ -243,6 +294,15 @@ export function generateDem(spec: MapSpec, seed: string): DemResult {
     maxElevationM: maxElev,
     elevationError,
     biomesAppliedGlobally: spec.biomes.length > 0,
+    sketch: sketch
+      ? {
+          waterShare: sketch.shares.water,
+          mountainShare: sketch.shares.mountain,
+          forestShare: sketch.shares.forest,
+          dryShare: sketch.shares.dry,
+          uncertainShare: sketch.uncertainShare,
+        }
+      : null,
   };
   return { dem, waterMask, width, height, cellSizeKm, stats };
 }

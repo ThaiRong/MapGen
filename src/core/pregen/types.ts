@@ -213,6 +213,16 @@ export interface GenerationVersion {
   interrupted?: boolean;
 }
 
+/** Схема-набросок в проекте (итерация 19): растр PNG dataUrl. */
+export interface PregenSketch {
+  /** PNG dataUrl растра схемы (редактор — UI; ядро dataUrl не парсит). */
+  dataUrl: string;
+  width: number;
+  height: number;
+  /** Метка UI-слоя; в детерминизме ядра не участвует. */
+  updatedAt: string;
+}
+
 /** Состояние прегенерации в проекте (Project.pregen). */
 export interface PregenState {
   /** Рабочая спека формы (редактируется пользователем). */
@@ -226,6 +236,8 @@ export interface PregenState {
    * известному id из каталога версии (см. artifacts.ts).
    */
   contents?: Record<string, string>;
+  /** Схема-набросок (итерация 19); null/отсутствует — не нарисована. */
+  sketch?: PregenSketch | null;
 }
 
 /** Максимум хранимых версий генераций (старые вытесняются). */

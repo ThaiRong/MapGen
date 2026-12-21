@@ -112,6 +112,7 @@ export function buildStatsJson(version: GenerationVersion, terrain?: DemStats | 
             waterShare: terrain.waterShare,
             seaLevelM: terrain.seaLevelM,
             biomesAppliedGlobally: terrain.biomesAppliedGlobally,
+            sketch: terrain.sketch,
           }
         : null,
       artifactsTotal: version.artifacts.length,

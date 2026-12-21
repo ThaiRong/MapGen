@@ -7,7 +7,7 @@ import { projectForPlayer } from "../core/projection";
 import { createJob, nextVersionId, pushVersion, replaceVersion } from "../core/pregen/jobs";
 import { runPipeline } from "../core/pregen/pipeline";
 import { defaultMapSpec, validateMapSpec } from "../core/pregen/validate";
-import { SpecValidationError, type MapSpec } from "../core/pregen/types";
+import { SpecValidationError, type MapSpec, type PregenSketch } from "../core/pregen/types";
 import {
   addLegendType,
   addLocation,
@@ -630,6 +630,8 @@ export interface AppState {
   /** Ошибка валидации формы прегенерации (показывается в панели). */
   pregenError: string | null;
   setPregenSpec: (spec: MapSpec) => void;
+  /** Сохранить/удалить схему-набросок (итерация 19). */
+  setPregenSketch: (sketch: PregenSketch | null) => void;
   startPregenGeneration: () => Promise<void>;
   cancelPregenGeneration: () => void;
   /** Подставить спеку завершённой версии обратно в форму. */
@@ -2111,6 +2113,12 @@ export const useAppStore = create<AppState>()((set, get) => {
       set({ project: { ...project, pregen: { ...pregen, spec } }, pregenError: null });
     },
 
+    setPregenSketch: (sketch) => {
+      const { project } = get();
+      const pregen = project.pregen ?? { spec: defaultMapSpec(), versions: [] };
+      set({ project: { ...project, pregen: { ...pregen, sketch } } });
+    },
+
     startPregenGeneration: async () => {
       if (get().pregenActiveJobId) return;
       const { project } = get();
@@ -2146,6 +2154,21 @@ export const useAppStore = create<AppState>()((set, get) => {
         shouldAbort: () => pregenAbortFlag,
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(ms, 200))),
         now: nowIso,
+        // Итерация 19: схема-набросок из проекта (маски для DEM).
+        sketch: get().project.pregen?.sketch ?? null,
+        decodeSketchImage: async (dataUrl) => {
+          const img = new Image();
+          img.src = dataUrl;
+          await img.decode();
+          const canvas = document.createElement("canvas");
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) throw new Error("Canvas 2D недоступен: декодирование схемы невозможно");
+          ctx.drawImage(img, 0, 0);
+          const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          return { rgba: data.data, width: canvas.width, height: canvas.height };
+        },
         // Итерация 20: кодирование предпросмотра DEM в dataUrl (canvas UI-слоя).
         encodePng: (rgba, width, height) => {
           const canvas = document.createElement("canvas");

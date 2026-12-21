@@ -14,6 +14,7 @@ import { isTerminalStatus } from "../core/pregen/persist";
 import type { GenerationVersion, MapSpec } from "../core/pregen/types";
 import type { DemStats } from "../core/pregen/terrain";
 import { useAppStore } from "../state/store";
+import SketchEditor from "./SketchEditor";
 
 /** Подпись размера поселения (градация 1..10). */
 function settlementSizeLabel(size: number): string {
@@ -378,7 +379,7 @@ function SketchSection({ spec, patch }: { spec: MapSpec; patch: (p: Partial<MapS
         <input type="checkbox" checked={spec.sketch.enabled} onChange={(e) => patch({ sketch: { ...spec.sketch, enabled: e.target.checked, source: e.target.checked ? "drawn" : null } })} />
         Использовать грубую схему
       </label>
-      {spec.sketch.enabled && <div className="hint">Редактор схемы — итерация 19; приоритет: схема ограничивает генерацию.</div>}
+      {spec.sketch.enabled && <SketchEditor spec={spec} patch={patch} />}
     </Section>
   );
 }

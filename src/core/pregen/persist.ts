@@ -96,7 +96,30 @@ export function tryValidatePregen(raw: unknown): PregenState | undefined {
   for (const key of Object.keys(contents)) {
     if (!known.has(key)) delete contents[key];
   }
-  return { spec, versions, contents };
+  // Итерация 19: схема — необязательное поле; битое отбрасывается,
+  // проект не роняем.
+  let sketch: PregenState["sketch"];
+  if (isRecord(raw.sketch)) {
+    const s = raw.sketch;
+    if (
+      typeof s.dataUrl === "string" &&
+      s.dataUrl.startsWith("data:image/png") &&
+      typeof s.width === "number" &&
+      Number.isFinite(s.width) &&
+      s.width > 0 &&
+      typeof s.height === "number" &&
+      Number.isFinite(s.height) &&
+      s.height > 0
+    ) {
+      sketch = {
+        dataUrl: s.dataUrl,
+        width: s.width,
+        height: s.height,
+        updatedAt: typeof s.updatedAt === "string" ? s.updatedAt : "",
+      };
+    }
+  }
+  return { spec, versions, contents, ...(sketch !== undefined ? { sketch } : null) };
 }
 
 /** Для UI: есть ли активное (нетерминальное) задание в версиях. */
