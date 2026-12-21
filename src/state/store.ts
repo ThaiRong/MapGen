@@ -2146,6 +2146,16 @@ export const useAppStore = create<AppState>()((set, get) => {
         shouldAbort: () => pregenAbortFlag,
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(ms, 200))),
         now: nowIso,
+        // Итерация 20: кодирование предпросмотра DEM в dataUrl (canvas UI-слоя).
+        encodePng: (rgba, width, height) => {
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) throw new Error("Canvas 2D недоступен: предпросмотр DEM невозможен");
+          ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
+          return canvas.toDataURL("image/png");
+        },
       });
       {
         const s = get();

@@ -1,11 +1,16 @@
 /**
- * Прегенерация (итерация 18): оркестратор пайплайна и mock-этапы.
+ * Прегенерация (итерации 18–20): оркестратор пайплайна.
  *
- * Каждый численный этап (terrain/hydrology/rendering/compositing) в
- * этой итерации — ЧЕСТНАЯ заглушка: создаёт placeholder-артефакты с
- * правильными именами и предупреждением «этап не реализован», не
- * имитирует численный результат. AI-этап при ai.enabled=false
- * пропускается; при провайдере mock — с предупреждением.
+ * Итерация 20: этап «terrain» — настоящий генератор DEM (terrain.ts)
+ * с растровым предпросмотром (demPreview.ts). Ядро остаётся чистым:
+ * кодирование RGBA → dataUrl инъектируется через hooks.encodePng
+ * (в браузере — canvas, в тестах Node — фейк-энкодер).
+ *
+ * Остальные численные этапы (hydrology/rendering/compositing) — ЧЕСТНЫЕ
+ * заглушки: создают placeholder-артефакты с правильными именами и
+ * предупреждением «этап не реализован», не имитируют численный
+ * результат. AI-этап при ai.enabled=false пропускается; при провайдере
+ * mock — с предупреждением.
  *
  * Исполнение асинхронное, с уступкой потока между этапами; отмена
  * проверяется на границе этапа. Детерминизм: содержимое артефактов
@@ -23,6 +28,9 @@ import {
 } from "./artifacts";
 import { advance, cancelJob, failJob, finishJob, warn, withArtifact } from "./jobs";
 import { validateMapSpec } from "./validate";
+import { demToRgba } from "./demPreview";
+import { generateDem } from "./terrain";
+import type { DemStats } from "./terrain";
 import type { GenerationVersion, PipelineStage } from "./types";
 
 export interface PipelineHooks {
@@ -34,6 +42,12 @@ export interface PipelineHooks {
   sleep: (ms: number) => Promise<void>;
   /** Время завершения (инъектируется: в тестах — фиксированное). */
   now: () => string;
+  /**
+   * Кодирование RGBA-буфера в dataUrl PNG (инъектируется из UI-слоя:
+   * canvas в браузере). Без него dem_preview.png — placeholder с
+   * честным предупреждением (так ядро остаётся тестируемым в Node).
+   */
+  encodePng?: (rgba: Uint8ClampedArray, width: number, height: number) => string;
 }
 
 export class PipelineCancelled extends Error {
@@ -51,7 +65,8 @@ interface StageDef {
 }
 
 const STAGES: StageDef[] = [
-  { stage: "terrain", label: "Рельеф (DEM)", artifacts: [{ name: "dem_preview.png", kind: "png" }] },
+  // terrain — настоящий этап (итерация 20), артефакты создаются отдельно.
+  { stage: "terrain", label: "Рельеф (DEM)", artifacts: [] },
   { stage: "hydrology", label: "Гидрография", artifacts: [] },
   {
     stage: "rendering",
@@ -75,12 +90,40 @@ const STAGES: StageDef[] = [
 ];
 
 const STUB_WARNING: Record<string, string> = {
-  terrain: "Этап «Рельеф» — заглушка (DEM — итерация 20)",
   hydrology: "Этап «Гидрография» — заглушка (реки из стока — итерация 21)",
   rendering: "Этап «Рендер» — заглушка (отмывка/горизонтали — итерация 22)",
   ai_stylization: "Этап «AI-стилизация» — mock-провайдер, не реализован (итерация 23)",
   compositing: "Этап «Компоновка» — заглушка (итерация 23)",
 };
+
+/** base64 без btoa: ядро работает и в Node, и в браузере. */
+const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  // Поблочно, чтобы не строить одну гигантскую строку аргументов.
+  // CHUNK кратен 3 — границы блоков не разрывают тройки байт;
+  // неполная тройка остаётся только глобальный хвост.
+  const CHUNK = 32766;
+  const parts: string[] = [];
+  for (let start = 0; start + 3 <= bytes.length; start += CHUNK) {
+    const end = Math.min(bytes.length - (bytes.length % 3), start + CHUNK);
+    let chunk = "";
+    for (let i = start; i + 2 < end; i += 3) {
+      const v = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+      chunk += BASE64_ALPHABET[(v >> 18) & 63] + BASE64_ALPHABET[(v >> 12) & 63] + BASE64_ALPHABET[(v >> 6) & 63] + BASE64_ALPHABET[v & 63];
+    }
+    parts.push(chunk);
+  }
+  const rem = bytes.length % 3;
+  if (rem === 1) {
+    const v = bytes[bytes.length - 1] << 16;
+    parts.push(BASE64_ALPHABET[(v >> 18) & 63] + BASE64_ALPHABET[(v >> 12) & 63] + "==");
+  } else if (rem === 2) {
+    const v = (bytes[bytes.length - 2] << 16) | (bytes[bytes.length - 1] << 8);
+    parts.push(BASE64_ALPHABET[(v >> 18) & 63] + BASE64_ALPHABET[(v >> 12) & 63] + BASE64_ALPHABET[(v >> 6) & 63] + "=");
+  }
+  return parts.join("");
+}
 
 export interface PipelineResult {
   version: GenerationVersion;
@@ -89,12 +132,13 @@ export interface PipelineResult {
 }
 
 /**
- * Исполняет задание: validating → mock-этапы → succeeded/failed/cancelled.
+ * Исполняет задание: validating → этапы → succeeded/failed/cancelled.
  * Все промежуточные состояния — через onUpdate; финал — в результате.
  */
 export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks): Promise<PipelineResult> {
   let current = job;
   const contents: Record<string, string> = {};
+  let terrainStats: DemStats | null = null;
   const update = (next: GenerationVersion): void => {
     current = next;
     hooks.onUpdate(current);
@@ -106,6 +150,29 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
     const artifact = makeArtifact(current.id, name, kind, body, note);
     contents[artifact.id] = artifact.contents;
     update(withArtifact(current, artifact.meta));
+  };
+
+  /** Настоящий этап рельефа (итерация 20): DEM → артефакты. */
+  const runTerrainStage = (): void => {
+    const result = generateDem(current.spec, current.seed);
+    terrainStats = result.stats;
+    const rgba = demToRgba(
+      result.dem,
+      result.waterMask,
+      result.width,
+      result.height,
+      result.stats.seaLevelM,
+      result.stats.maxElevationM,
+    );
+    if (hooks.encodePng) {
+      addArtifact("dem_preview.png", "png", hooks.encodePng(rgba, result.width, result.height));
+    } else {
+      update(warn(current, "Кодировщик PNG не подключён: dem_preview.png — placeholder"));
+      addArtifact("dem_preview.png", "png", PLACEHOLDER_PNG_DATAURL, STUB_NOTE);
+    }
+    addArtifact("terrain_stats.json", "json", JSON.stringify(result.stats, null, 2));
+    const bytes = new Uint8Array(result.dem.buffer, result.dem.byteOffset, result.dem.byteLength);
+    addArtifact("dem.f32", "placeholder", bytesToBase64(bytes), "сырые высоты Float32 LE; GeoTIFF — итерация 24 (экспорт)");
   };
 
   try {
@@ -126,11 +193,15 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
       abortIfNeeded();
       const warning = STUB_WARNING[def.stage];
       if (warning) update(warn(current, warning));
+      if (def.stage === "terrain") {
+        runTerrainStage();
+        continue;
+      }
       for (const a of def.artifacts) {
         if (a.name === "request.json") {
           addArtifact(a.name, a.kind, buildRequestJson(current.spec, current.seed));
         } else if (a.name === "stats.json") {
-          addArtifact(a.name, a.kind, buildStatsJson(current));
+          addArtifact(a.name, a.kind, buildStatsJson(current, terrainStats));
         } else if (a.name === "provenance.json") {
           addArtifact(a.name, a.kind, buildProvenanceJson(current));
         } else {

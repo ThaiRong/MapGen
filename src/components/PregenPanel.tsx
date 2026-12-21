@@ -1,8 +1,10 @@
 /**
- * Панель прегенерации (итерация 18, направление MapForge): форма
+ * Панель прегенерации (итерации 18–20, направление MapForge): форма
  * MapSpec по группам, запуск/отмена задания, прогресс, версии
- * генераций. Численные этапы — заглушки пайплайна; редактор схемы —
- * итерация 19. AI выключен по умолчанию. Интерфейс на русском.
+ * генераций. Итерация 20: предпросмотр DEM в завершённой версии и
+ * установка его подложкой активной карты («Показать на карте»).
+ * Редактор схемы — итерация 19. AI выключен по умолчанию.
+ * Интерфейс на русском.
  */
 
 import { useState } from "react";
@@ -10,6 +12,7 @@ import { aspectMismatch, defaultMapSpec } from "../core/pregen/validate";
 import { createCustomBiome, defaultBiomes } from "../core/pregen/biomesData";
 import { isTerminalStatus } from "../core/pregen/persist";
 import type { GenerationVersion, MapSpec } from "../core/pregen/types";
+import type { DemStats } from "../core/pregen/terrain";
 import { useAppStore } from "../state/store";
 
 /** Подпись размера поселения (градация 1..10). */
@@ -38,6 +41,40 @@ export default function PregenPanel() {
   const start = useAppStore((s) => s.startPregenGeneration);
   const cancel = useAppStore((s) => s.cancelPregenGeneration);
   const repeat = useAppStore((s) => s.repeatPregenVersion);
+  const contents = useAppStore((s) => s.project.pregen?.contents) ?? {};
+
+  /** Итерация 20: предпросмотр DEM подложкой активной карты. */
+  const showOnMap = (v: GenerationVersion): void => {
+    const s = useAppStore.getState();
+    const mapId = s.activeMapId;
+    const map = s.project.maps[mapId];
+    if (!map) return;
+    const art = v.artifacts.find((a) => a.name === "dem_preview.png");
+    const dataUrl = art ? s.project.pregen?.contents?.[art.id] : undefined;
+    if (!art || !dataUrl || !dataUrl.startsWith("data:image")) return;
+    const stats = readTerrainStats(v, s.project.pregen?.contents ?? {});
+    const naturalWidth = stats?.width ?? 1024;
+    const naturalHeight = stats?.height ?? 1024;
+    // Геометрия: сохраняем положение прежней подложки, иначе — по центру вида.
+    const worldWidth = map.underlay?.worldWidth ?? 1600;
+    const worldHeight = worldWidth * (naturalHeight / Math.max(1, naturalWidth));
+    const ts = new Date().toISOString();
+    s.setUnderlay(mapId, {
+      dataUrl,
+      name: `Предпросмотр высот «${v.spec.name}» (${v.seed})`,
+      naturalWidth,
+      naturalHeight,
+      opacity: map.underlay?.opacity ?? 0.7,
+      visible: true,
+      playerVisible: false,
+      x: map.underlay?.x ?? -worldWidth / 2,
+      y: map.underlay?.y ?? -worldHeight / 2,
+      worldWidth,
+      worldHeight,
+      createdAt: map.underlay?.createdAt ?? ts,
+      updatedAt: ts,
+    });
+  };
 
   const patch = (p: Partial<MapSpec>) => setSpec({ ...spec, ...p });
   const activeJob = versions.find((v) => v.id === activeJobId) ?? null;
@@ -89,9 +126,22 @@ export default function PregenPanel() {
       )}
 
       {activeJob && <JobStatusBlock job={activeJob} />}
-      <VersionsBlock versions={versions} activeJobId={activeJobId} onRepeat={repeat} />
+      <VersionsBlock versions={versions} activeJobId={activeJobId} onRepeat={repeat} contents={contents} onShowOnMap={showOnMap} />
     </div>
   );
+}
+
+/** Читает terrain_stats.json версии из содержимого проекта (мягко). */
+function readTerrainStats(v: GenerationVersion, contents: Record<string, string>): DemStats | null {
+  const art = v.artifacts.find((a) => a.name === "terrain_stats.json");
+  const raw = art ? contents[art.id] : undefined;
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as DemStats;
+    return typeof parsed === "object" && parsed !== null ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 /* ================= Секции формы ================= */
@@ -441,31 +491,64 @@ function VersionsBlock({
   versions,
   activeJobId,
   onRepeat,
+  contents,
+  onShowOnMap,
 }: {
   versions: GenerationVersion[];
   activeJobId: string | null;
   onRepeat: (id: string) => void;
+  contents: Record<string, string>;
+  onShowOnMap: (v: GenerationVersion) => void;
 }) {
   if (versions.length === 0) return null;
   const ordered = [...versions].reverse();
   return (
     <Section title={`Версии генераций (${versions.length})`}>
-      {ordered.map((v) => (
-        <div key={v.id} className="field" style={{ borderTop: "1px solid var(--border, #444)", paddingTop: 4 }}>
-          <div>
-            <strong>{v.spec.name}</strong> · зерно: {v.seed}
+      {ordered.map((v) => {
+        const previewArt = v.artifacts.find((a) => a.name === "dem_preview.png");
+        const previewUrl = previewArt ? contents[previewArt.id] : undefined;
+        const isRealPreview = typeof previewUrl === "string" && previewUrl.startsWith("data:image");
+        const stats = readTerrainStats(v, contents);
+        return (
+          <div key={v.id} className="field" style={{ borderTop: "1px solid var(--border, #444)", paddingTop: 4 }}>
+            <div>
+              <strong>{v.spec.name}</strong> · зерно: {v.seed}
+            </div>
+            <div className="hint">
+              {STAGE_LABELS[v.progress.status] ?? v.progress.status}
+              {v.interrupted ? " (прервано перезапуском)" : ""} · артефактов: {v.artifacts.length}
+              {v.warnings.length > 0 ? ` · предупреждений: ${v.warnings.length}` : ""}
+            </div>
+            {v.error && <div className="hint" style={{ color: "var(--danger, #e06c75)" }}>{v.error}</div>}
+            {isRealPreview && (
+              <div style={{ marginTop: 4 }}>
+                <img
+                  src={previewUrl}
+                  alt={`Предпросмотр высот «${v.spec.name}»`}
+                  style={{ maxWidth: "100%", border: "1px solid var(--border, #444)", borderRadius: 3, display: "block" }}
+                />
+                <div className="hint">
+                  Предпросмотр высот (технический)
+                  {stats && (
+                    <>
+                      {" · "}макс. высота: {stats.landMax !== null ? `${Math.round(stats.landMax)} м` : "—"}
+                      {" · "}доля воды: {(stats.waterShare * 100).toFixed(1)}%
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+            <div style={{ display: "flex", gap: 6, marginTop: 4, flexWrap: "wrap" }}>
+              {isTerminalStatus(v.progress.status) && v.id !== activeJobId && (
+                <button className="mini" onClick={() => onRepeat(v.id)}>Повторить параметры</button>
+              )}
+              {isRealPreview && (
+                <button className="mini" onClick={() => onShowOnMap(v)}>Показать на карте</button>
+              )}
+            </div>
           </div>
-          <div className="hint">
-            {STAGE_LABELS[v.progress.status] ?? v.progress.status}
-            {v.interrupted ? " (прервано перезапуском)" : ""} · артефактов: {v.artifacts.length}
-            {v.warnings.length > 0 ? ` · предупреждений: ${v.warnings.length}` : ""}
-          </div>
-          {v.error && <div className="hint" style={{ color: "var(--danger, #e06c75)" }}>{v.error}</div>}
-          {isTerminalStatus(v.progress.status) && v.id !== activeJobId && (
-            <button className="mini" onClick={() => onRepeat(v.id)}>Повторить параметры</button>
-          )}
-        </div>
-      ))}
+        );
+      })}
     </Section>
   );
 }

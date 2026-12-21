@@ -13,6 +13,7 @@
  */
 
 import type { ArtifactMeta, GenerationVersion, MapSpec } from "./types";
+import type { DemStats } from "./terrain";
 
 /** Строгий шаблон имени артефакта: только безопасные символы. */
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
@@ -60,7 +61,7 @@ export const PLACEHOLDER_PNG_DATAURL =
 export const STUB_NOTE = "заглушка: этап не реализован (итерация 18)";
 
 /** Версии приложения и этапов — для воспроизводимости (ТЗ §18). */
-export const PREGEN_VERSION = { app: "mapgen", pregenPipeline: "18.0-mock" } as const;
+export const PREGEN_VERSION = { app: "mapgen", pregenPipeline: "20.1" } as const;
 
 /**
  * request.json: спека запуска. Белый список — сама MapSpec: в ней нет
@@ -94,17 +95,28 @@ export function buildProvenanceJson(version: GenerationVersion): string {
 
 /**
  * stats.json: структурная статистика версии. Детерминирована от спеки
- * и зерна — без времени и случайности.
+ * и зерна — без времени и случайности. Итерация 20 добавляет блок
+ * terrain (максимум суши, доля воды) — из реального DEM-этапа.
  */
-export function buildStatsJson(version: GenerationVersion): string {
+export function buildStatsJson(version: GenerationVersion, terrain?: DemStats | null): string {
   return JSON.stringify(
     {
       generator: PREGEN_VERSION,
       seed: version.seed,
-      stages: "mock",
+      stages: { terrain: "20.1", hydrology: "mock", rendering: "mock", compositing: "mock" },
+      terrain: terrain
+        ? {
+            landMax: terrain.landMax,
+            maxElevationM: terrain.maxElevationM,
+            elevationError: terrain.elevationError,
+            waterShare: terrain.waterShare,
+            seaLevelM: terrain.seaLevelM,
+            biomesAppliedGlobally: terrain.biomesAppliedGlobally,
+          }
+        : null,
       artifactsTotal: version.artifacts.length,
       warningsTotal: version.warnings.length,
-      note: "численные этапы не реализованы (итерация 18): статистика DEM/рек/горизонталей появится в итерациях 20–22",
+      note: "численные этапы гидрографии/рендера/компоновки не реализованы (итерации 21–22)",
     },
     null,
     2,

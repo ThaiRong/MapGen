@@ -49,3 +49,24 @@ export function fbm2(x: number, y: number, seedOffset: number, octaves: number):
   }
   return sum / norm;
 }
+
+/**
+ * Ridged fBm (итерация 20): «хребтовый» шум для горных областей.
+ * 1 − |2n − 1|, возведённый в квадрат, — острые гребни вместо
+ * округлых холмов fBm. Та же платформенная независимость, что у fbm2.
+ */
+export function ridgedFbm2(x: number, y: number, seedOffset: number, octaves: number): number {
+  let sum = 0;
+  let amplitude = 0.5;
+  let frequency = 1;
+  let norm = 0;
+  for (let o = 0; o < octaves; o += 1) {
+    const n = valueNoise2(x * frequency, y * frequency, seedOffset + o * 101);
+    const ridge = 1 - Math.abs(2 * n - 1);
+    sum += ridge * ridge * amplitude;
+    norm += amplitude;
+    amplitude *= 0.5;
+    frequency *= 2;
+  }
+  return sum / norm;
+}

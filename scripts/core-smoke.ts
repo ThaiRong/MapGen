@@ -101,11 +101,13 @@ import {
 } from "../src/core/fog";
 import { projectForPlayer, clipPrimitiveForPlayer } from "../src/core/projection";
 import { clipByFogMask, clipPolygonToRect, clipPolylineToRect, revealedRectsForBBox } from "../src/core/fogClip";
-import { assertSafeArtifactName, buildProvenanceJson, buildRequestJson } from "../src/core/pregen/artifacts";
+import { assertSafeArtifactName, buildProvenanceJson, buildRequestJson, PLACEHOLDER_PNG_DATAURL } from "../src/core/pregen/artifacts";
 import { createJob, markInterrupted, pushVersion } from "../src/core/pregen/jobs";
-import { runPipeline } from "../src/core/pregen/pipeline";
+import { bytesToBase64, runPipeline } from "../src/core/pregen/pipeline";
+import { demToRgba } from "../src/core/pregen/demPreview";
 import { tryValidatePregen } from "../src/core/pregen/persist";
 import { aspectMismatch, defaultMapSpec, tryValidateMapSpec, validateMapSpec } from "../src/core/pregen/validate";
+import { assertDemFinite, generateDem, TERRAIN_ALGO_VERSION } from "../src/core/pregen/terrain";
 import { MAX_VERSIONS, SpecValidationError } from "../src/core/pregen/types";
 import {
   defaultGridSettings,
@@ -3005,15 +3007,19 @@ assert(done18.progress.status === "succeeded" && done18.interrupted === undefine
   }
   assert(versions.length === MAX_VERSIONS && versions[0].id === "pg-7", "ит.18: лимит версий вытесняет старые");
 }
-// 68.5 Полный mock-прогон пайплайна
+// 68.5 Полный mock-прогон пайплайна (ит.20: с реальным terrain-этапом на малой сетке)
 const runMock = (spec: ReturnType<typeof defaultMapSpec>, seed: string, abortAfterUpdates = Infinity) => {
-  let job = createJob(`pg-test-${seed}`, spec, seed, "2026-12-21T00:00:00.000Z");
+  // Малая внутренняя сетка — чтобы смоук-тест не считал 2048² каждый прогон.
+  const small = { ...spec, output: { ...spec.output, internalGridMax: 256 } };
+  let job = createJob(`pg-test-${seed}`, small, seed, "2026-12-21T00:00:00.000Z");
   let updates = 0;
   return runPipeline(job, {
     onUpdate: (j) => { job = j; updates += 1; },
     shouldAbort: () => updates > abortAfterUpdates,
     sleep: () => Promise.resolve(),
     now: () => "2026-12-21T00:00:01.000Z",
+    // Фейк-кодировщик: ядро тестируется без canvas, формат dataUrl сохранён.
+    encodePng: (rgba, w, h) => `data:image/png;fake,${w}x${h}:${rgba.length}`,
   });
 };
 const res18 = await runMock(defaultMapSpec(), "seed-18");
@@ -3030,7 +3036,7 @@ assert(
     res18.version.artifacts.every((a) => Object.keys(res18.contents).includes(a.id)),
     "ит.18: содержимое каждого артефакта записано",
   );
-  assert(res18.version.warnings.length >= 4, "ит.18: предупреждения заглушек накапливаются");
+  assert(res18.version.warnings.length >= 3, "ит.18/20: предупреждения заглушек (гидрография, рендер, компоновка) накапливаются");
   assert(res18.version.finishedAt === "2026-12-21T00:00:01.000Z", "ит.18: время завершения инъектируется");
 }
 // request/provenance без секретов, путей и URL
@@ -3106,6 +3112,170 @@ for (const bad of ["../secret", "a/b.png", "a\\b.png", "..", ".hidden", "a b.png
   const broken = tryValidatePregen({ spec: "мусор", versions: [{ nope: true }] });
   assert(broken !== undefined && broken.spec.name === "Новая карта" && broken.versions.length === 0, "ит.18: битое состояние — дефолты, версии отброшены");
   assert(tryValidatePregen(undefined) === undefined, "ит.18: отсутствие состояния — undefined");
+}
+
+/* ---------- Итерация 20: DEM (генератор рельефа) ---------- */
+
+/** Спека с малой сеткой и без биомов (глобальные модификаторы = нейтраль). */
+const demSpec = (gridMax = 256) => {
+  const s = defaultMapSpec();
+  s.output.internalGridMax = gridMax;
+  s.biomes = [];
+  return s;
+};
+
+// 69.1 Детерминизм: тот же seed — побайтово тот же DEM
+{
+  const a = generateDem(demSpec(), "seed-dem-det");
+  const b = generateDem(demSpec(), "seed-dem-det");
+  assert(a.width === b.width && a.height === b.height, "ит.20: размеры сетки детерминированы");
+  let sameDem = true;
+  let sameMask = true;
+  for (let i = 0; i < a.dem.length; i += 1) {
+    if (a.dem[i] !== b.dem[i]) sameDem = false;
+    if (a.waterMask[i] !== b.waterMask[i]) sameMask = false;
+  }
+  assert(sameDem && sameMask, "ит.20: тот же seed — побайтово тот же DEM и маска воды");
+  assert(a.stats.algoVersion === TERRAIN_ALGO_VERSION, "ит.20: версия алгоритма в stats");
+}
+// 69.2 Разные seed — разный рельеф
+{
+  const a = generateDem(demSpec(), "seed-dem-a");
+  const b = generateDem(demSpec(), "seed-dem-b");
+  let diff = 0;
+  for (let i = 0; i < a.dem.length; i += 1) if (a.dem[i] !== b.dem[i]) diff += 1;
+  assert(diff / a.dem.length > 0.5, "ит.20: разные seed — разный рельеф");
+}
+// 69.3 NaN/Inf отсутствуют на экстремальных спеках
+{
+  const zero = demSpec();
+  zero.relief.strength = 0;
+  zero.relief.mountainsHillsRatio = 0;
+  zero.relief.roughness = 0;
+  zero.relief.plainAmplitudeM = 0;
+  assertDemFinite(generateDem(zero, "seed-zero").dem);
+
+  const one = demSpec();
+  one.relief.strength = 1;
+  one.relief.mountainsHillsRatio = 1;
+  one.relief.roughness = 1;
+  one.water.landWaterRatio = 0;
+  assertDemFinite(generateDem(one, "seed-one").dem);
+
+  const allWater = demSpec();
+  allWater.water.landWaterRatio = 1;
+  allWater.water.allowAllWater = true;
+  const aw = generateDem(allWater, "seed-water");
+  assertDemFinite(aw.dem);
+  assert(aw.stats.waterShare === 1 && aw.stats.landMax === null, "ит.20: полностью водная карта — доля воды 1, суши нет");
+}
+// 69.4 Нормализация: максимум суши ≈ maxElevationM (допуск 0.5%), вода = seaLevelM
+{
+  const s = demSpec();
+  s.relief.mountainsHillsRatio = 0.6;
+  s.relief.strength = 0.9;
+  const r = generateDem(s, "seed-norm");
+  assert(r.stats.landMax !== null, "ит.20: суша есть");
+  const err = Math.abs(r.stats.landMax! - s.elevation.maxElevationM) / (s.elevation.maxElevationM - s.elevation.seaLevelM);
+  assert(err <= 0.005, `ит.20: максимум суши ≈ maxElevationM (отклонение ${(err * 100).toFixed(3)}%)`);
+  for (let i = 0; i < r.dem.length; i += 1) {
+    if (r.waterMask[i] === 1) assert(r.dem[i] === s.elevation.seaLevelM, "ит.20: вода = seaLevelM");
+  }
+  assert(r.stats.elevationError !== null && r.stats.elevationError <= 0.005, "ит.20: elevationError в stats ≤ 0.5%");
+}
+// 69.5 Доля воды ≈ landWaterRatio (допуск 2 п.п.)
+{
+  const s = demSpec();
+  s.water.landWaterRatio = 0.4;
+  const r = generateDem(s, "seed-share");
+  assert(Math.abs(r.stats.waterShare - 0.4) <= 0.02, `ит.20: доля воды ${(r.stats.waterShare * 100).toFixed(2)}% ≈ 40%`);
+}
+// 69.6 Контраст: средний локальный уклон суши при mountainsHillsRatio=1
+// больше, чем при 0 (ridged-шум шероховатее низкочастотного fBm).
+{
+  const meanSlope = (r: ReturnType<typeof generateDem>): number => {
+    let sum = 0;
+    let n = 0;
+    for (let y = 0; y + 1 < r.height; y += 1) {
+      for (let x = 0; x + 1 < r.width; x += 1) {
+        const i = y * r.width + x;
+        if (r.waterMask[i]) continue;
+        if (!r.waterMask[i + 1]) {
+          sum += Math.abs(r.dem[i + 1] - r.dem[i]);
+          n += 1;
+        }
+        if (!r.waterMask[i + r.width]) {
+          sum += Math.abs(r.dem[i + r.width] - r.dem[i]);
+          n += 1;
+        }
+      }
+    }
+    return n > 0 ? sum / n : 0;
+  };
+  const mountains = demSpec();
+  mountains.relief.mountainsHillsRatio = 1;
+  mountains.relief.strength = 1;
+  const plains = demSpec();
+  plains.relief.mountainsHillsRatio = 0;
+  plains.relief.strength = 1;
+  const sm = meanSlope(generateDem(mountains, "seed-contrast"));
+  const sp = meanSlope(generateDem(plains, "seed-contrast"));
+  assert(sm > sp, `ит.20: контраст горы/равнина (средний уклон ${sm.toFixed(2)} > ${sp.toFixed(2)})`);
+}
+// 69.7 demToRgba: альфа 255, вода ≠ суша, длина буфера
+{
+  const s = demSpec(64);
+  const r = generateDem(s, "seed-rgba");
+  const rgba = demToRgba(r.dem, r.waterMask, r.width, r.height, r.stats.seaLevelM, r.stats.maxElevationM);
+  assert(rgba.length === r.width * r.height * 4, "ит.20: RGBA-буфер нужной длины");
+  let waterIdx = -1;
+  let landIdx = -1;
+  for (let i = 0; i < r.dem.length; i += 1) {
+    if (r.waterMask[i] === 1 && waterIdx < 0) waterIdx = i;
+    if (r.waterMask[i] === 0 && landIdx < 0) landIdx = i;
+  }
+  assert(waterIdx >= 0 && landIdx >= 0, "ит.20: в предпросмотре есть и вода, и суша");
+  const w4 = waterIdx * 4;
+  const l4 = landIdx * 4;
+  assert(rgba[w4 + 3] === 255 && rgba[l4 + 3] === 255, "ит.20: альфа всегда 255");
+  assert(
+    rgba[w4] !== rgba[l4] || rgba[w4 + 1] !== rgba[l4 + 1] || rgba[w4 + 2] !== rgba[l4 + 2],
+    "ит.20: цвет воды отличается от цвета суши",
+  );
+}
+// 69.8 bytesToBase64 соответствует эталону (Buffer в Node)
+{
+  const bytes = new Uint8Array([0, 1, 2, 253, 254, 255, 7]);
+  assert(bytesToBase64(bytes) === Buffer.from(bytes).toString("base64"), "ит.20: base64-энкодер корректен");
+}
+// 69.9 Полный прогон пайплайна: dem_preview не placeholder, terrain_stats численный
+{
+  const res = await runMock(defaultMapSpec(), "seed-terrain-real");
+  const preview = res.version.artifacts.find((a) => a.name === "dem_preview.png");
+  assert(preview !== undefined, "ит.20: dem_preview.png создан");
+  assert(
+    res.contents[preview!.id] !== PLACEHOLDER_PNG_DATAURL && res.contents[preview!.id].startsWith("data:image/png"),
+    "ит.20: dem_preview.png — реальный рендер, не placeholder",
+  );
+  const statsArt = res.version.artifacts.find((a) => a.name === "terrain_stats.json");
+  const stats = JSON.parse(res.contents[statsArt!.id]) as { landMax: number | null; waterShare: number; algoVersion: string };
+  assert(typeof stats.waterShare === "number" && stats.algoVersion === TERRAIN_ALGO_VERSION, "ит.20: terrain_stats.json численный");
+  assert(stats.landMax !== null && stats.landMax > 0, "ит.20: максимум суши в stats положительный");
+  const demArt = res.version.artifacts.find((a) => a.name === "dem.f32");
+  assert(demArt !== undefined && res.contents[demArt!.id].length > 1000, "ит.20: dem.f32 записан (base64)");
+  // Итоговый stats.json содержит блок terrain
+  const finalStatsArt = res.version.artifacts.find((a) => a.name === "stats.json");
+  const finalStats = JSON.parse(res.contents[finalStatsArt!.id]) as { terrain: { landMax: number | null; waterShare: number } | null };
+  assert(finalStats.terrain !== null && typeof finalStats.terrain.waterShare === "number", "ит.20: итоговый stats.json содержит блок terrain");
+  // Предупреждение-заглушка рельефа убрана
+  assert(!res.version.warnings.some((w) => w.includes("Рельеф")), "ит.20: предупреждение-заглушка рельефа убрано");
+}
+// 69.10 Замер времени генерации на сетке 2048 (требование промта)
+{
+  const t0 = performance.now();
+  generateDem(demSpec(2048), "seed-timing");
+  const elapsed = performance.now() - t0;
+  console.log(`ит.20: генерация DEM 2048² заняла ${elapsed.toFixed(0)} мс`);
 }
 
 console.log(`\nВсе ${passed} проверок пройдены`);
