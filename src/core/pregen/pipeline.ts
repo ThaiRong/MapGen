@@ -34,6 +34,8 @@ import type { DemResult, DemStats } from "./terrain";
 import { riversOverlayRgba, riversToGeoJson, runHydrology } from "./hydrology";
 import type { HydrologyResult, HydrologyStats } from "./hydrology";
 import { writeGeotiffFloat32 } from "./geotiff";
+import { placeSettlements, settlementsToGeoJson } from "./settlements";
+import type { SettlementPoint, SettlementStats } from "./settlements";
 import { renderBaseMap, drawDeterministicOverlays, MODERN_TOPOGRAPHIC_STYLE } from "./renderer";
 import type { RenderResult } from "./renderer";
 import {
@@ -182,6 +184,8 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
   /** Успешный результат AI-этапа (null — AI не применён, final = base). */
   let aiResult: AIResult | null = null;
   let aiStageStats: AiStageStats | null = null;
+  /** Размещённые поселения (итерация 25): для рендера и композитинга. */
+  let settlementsResult: { points: SettlementPoint[]; stats: SettlementStats } | null = null;
   /** Маски схемы, применённые на этапе terrain (для покрова в рендере). */
   let sketchMasksApplied: ReturnType<typeof buildSketchMasks> | undefined;
   const update = (next: GenerationVersion): void => {
@@ -326,7 +330,18 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
       update(warn(current, "Рендер пропущен: DEM этапа рельефа недоступен"));
       return;
     }
-    const rendered = renderBaseMap(current.spec, terrainResult, hydrologyResult, sketchMasksApplied);
+    // Итерация 25: поселения размещаются до рендера (часть этапа rendering).
+    const settlements = placeSettlements(current.spec, terrainResult, hydrologyResult, current.seed);
+    settlementsResult = settlements;
+    if (settlements.stats.placed < settlements.stats.requested) {
+      update(
+        warn(
+          current,
+          `Поселения: размещено ${settlements.stats.placed} из ${settlements.stats.requested} (ограничения размещения: уклон, минимальное расстояние)`,
+        ),
+      );
+    }
+    const rendered = renderBaseMap(current.spec, terrainResult, hydrologyResult, sketchMasksApplied, settlements.points);
     renderResult = rendered;
     renderStats = rendered.stats;
     const w = terrainResult.width;
@@ -345,6 +360,9 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
     }
     addArtifact("contours.geojson", "json", rendered.contoursGeoJson);
     addArtifact("render_stats.json", "json", JSON.stringify(rendered.stats, null, 2));
+    // Итерация 25: поселения — geojson всегда (при 0 точек — пустой).
+    addArtifact("settlements.geojson", "json", settlementsToGeoJson(settlements.points, terrainResult.cellSizeKm));
+    addArtifact("settlements_stats.json", "json", JSON.stringify(settlements.stats, null, 2));
   };
 
   /**
@@ -477,6 +495,7 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
           showNorthArrow: current.spec.style.showNorthArrow,
           showLegend: current.spec.style.showLegend,
           hasForest,
+          settlements: settlementsResult ? settlementsResult.points : null,
           style: MODERN_TOPOGRAPHIC_STYLE,
         });
         if (hooks.encodePng) {
@@ -554,7 +573,10 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
         if (a.name === "request.json") {
           addArtifact(a.name, a.kind, buildRequestJson(current.spec, current.seed));
         } else if (a.name === "stats.json") {
-          addArtifact(a.name, a.kind, buildStatsJson(current, terrainStats, hydrologyStats, renderStats, aiStageStats));
+          // Приведение: переменная присваивается в замыкании этапа,
+          // поэтому прямое чтение TS сузил бы до never.
+          const sStats = (settlementsResult as { points: SettlementPoint[]; stats: SettlementStats } | null)?.stats ?? null;
+          addArtifact(a.name, a.kind, buildStatsJson(current, terrainStats, hydrologyStats, renderStats, aiStageStats, sStats));
         } else if (a.name === "provenance.json") {
           addArtifact(a.name, a.kind, buildProvenanceJson(current));
         } else {

@@ -195,6 +195,24 @@ function readAiResult(
   }
 }
 
+/** Читает settlements_stats.json версии (мягко, итерация 25). */
+function readSettlementsStats(
+  v: GenerationVersion,
+  contents: Record<string, string>,
+): { requested: number; placed: number } | null {
+  const art = v.artifacts.find((a) => a.name === "settlements_stats.json");
+  const raw = art ? contents[art.id] : undefined;
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { requested?: unknown; placed?: unknown };
+    return typeof parsed === "object" && parsed !== null && typeof parsed.requested === "number" && typeof parsed.placed === "number"
+      ? { requested: parsed.requested, placed: parsed.placed }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Итерация 24: href скачивания артефакта по его содержимому. */
 function artifactDownloadHref(a: ArtifactMeta, body: string): string {
   if (body.startsWith("data:")) return body;
@@ -583,6 +601,7 @@ function VersionsBlock({
         const isRealFinal = typeof finalUrl === "string" && finalUrl.startsWith("data:image");
         const render = readRenderStats(v, contents);
         const aiResult = readAiResult(v, contents);
+        const settlements = readSettlementsStats(v, contents);
         return (
           <div key={v.id} className="field" style={{ borderTop: "1px solid var(--border, #444)", paddingTop: 4 }}>
             <div>
@@ -616,6 +635,12 @@ function VersionsBlock({
                     <>
                       {" · "}AI-стилизация: применена ({aiResult.provider}
                       {typeof aiResult.metadata.model === "string" ? `, ${aiResult.metadata.model}` : ""})
+                    </>
+                  )}
+                  {settlements && settlements.requested > 0 && (
+                    <>
+                      {" · "}поселений: {settlements.placed}
+                      {settlements.placed < settlements.requested ? ` (из ${settlements.requested})` : ""}
                     </>
                   )}
                 </div>

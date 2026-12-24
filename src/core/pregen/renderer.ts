@@ -22,6 +22,7 @@ import type { DemResult } from "./terrain";
 import type { HydrologyResult } from "./hydrology";
 import type { MapSpec } from "./types";
 import type { SketchGridMasks } from "./sketch";
+import type { SettlementPoint } from "./settlements";
 
 export const RENDER_ALGO_VERSION = "22.1";
 
@@ -59,6 +60,11 @@ export const MODERN_TOPOGRAPHIC_STYLE = {
   riverColor: [60, 140, 220] as [number, number, number],
   labelColor: [90, 60, 35] as [number, number, number],
   scaleBarColor: [40, 40, 40] as [number, number, number],
+  /** Нейтральный символ поселения (итерация 25). */
+  settlementColor: [50, 45, 60] as [number, number, number],
+  settlementBorder: [245, 240, 230] as [number, number, number],
+  /** Максимальная полусторона символа поселения (size=10), px. */
+  settlementMaxRadiusPx: 8,
 } as const;
 
 export type RenderStyle = typeof MODERN_TOPOGRAPHIC_STYLE;
@@ -547,6 +553,27 @@ export function drawLegend(
 
 /* ---------- Компоновка (ТЗ §11, порядок слоёв) ---------- */
 
+/**
+ * Нейтральные символы поселений (итерация 25): закрашенный квадрат
+ * со светлым бордюром; полусторона растёт с size 1..10. Без подписей
+ * (namesEnabled выключен) и без сеттинговых слов.
+ */
+export function drawSettlements(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  points: SettlementPoint[],
+  style: RenderStyle = MODERN_TOPOGRAPHIC_STYLE,
+): void {
+  for (const p of points) {
+    const half = Math.max(1, Math.round(1 + (p.size / 10) * (style.settlementMaxRadiusPx - 1)));
+    const cx = Math.round(p.x);
+    const cy = Math.round(p.y);
+    drawRect(rgba, width, height, cx - half - 1, cy - half - 1, half * 2 + 2, half * 2 + 2, style.settlementBorder);
+    drawRect(rgba, width, height, cx - half, cy - half, half * 2, half * 2, style.settlementColor);
+  }
+}
+
 export interface DeterministicOverlaysOptions {
   width: number;
   height: number;
@@ -563,6 +590,8 @@ export interface DeterministicOverlaysOptions {
   showLegend: boolean;
   /** В легенде показываются только реально нарисованные слои. */
   hasForest: boolean;
+  /** Итерация 25: поселения (null — нет). */
+  settlements: SettlementPoint[] | null;
   style: RenderStyle;
 }
 
@@ -624,6 +653,10 @@ export function drawDeterministicOverlays(
   if (riverMask) {
     overlay(base, width, height, riverMask, style.riverColor, 1);
   }
+  // Поселения (итерация 25): после рек, перед оформлением.
+  if (opts.settlements && opts.settlements.length > 0) {
+    drawSettlements(base, width, height, opts.settlements, style);
+  }
   // Оформление: масштабная линейка, стрелка, рамка.
   if (opts.showScaleBar) drawScaleBar(base, width, height, cellSizeKm, style);
   if (opts.showNorthArrow) drawNorthArrow(base, width, height, style);
@@ -662,6 +695,7 @@ export function renderBaseMap(
   terrain: DemResult,
   hydrology: HydrologyResult | null,
   sketch: SketchGridMasks | undefined,
+  settlements: SettlementPoint[] | null = null,
   style: RenderStyle = MODERN_TOPOGRAPHIC_STYLE,
 ): RenderResult {
   const { width, height, cellSizeKm, waterMask } = terrain;
@@ -754,6 +788,7 @@ export function renderBaseMap(
     showNorthArrow: st.showNorthArrow,
     showLegend: st.showLegend,
     hasForest,
+    settlements,
     style,
   });
 

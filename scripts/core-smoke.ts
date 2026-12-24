@@ -132,10 +132,16 @@ import {
 import type { AIProvider, AIRequest, AIResult } from "../src/core/pregen/ai";
 import { readGeotiffFloat32, writeGeotiffFloat32 } from "../src/core/pregen/geotiff";
 import {
+  placeSettlements,
+  SETTLEMENTS_ALGO_VERSION,
+  settlementsToGeoJson,
+} from "../src/core/pregen/settlements";
+import {
   autoContourInterval,
   coverMask,
   drawDeterministicOverlays,
   drawLegend,
+  drawSettlements,
   drawText,
   extractContours,
   hillshade,
@@ -4035,6 +4041,13 @@ const WATER_DEFAULT = { landWaterRatio: 0.3, lakeShare: 0, riverDensity: 0.5, ca
     indexContourEvery: defaultMapSpec().style.indexContourEvery,
     showScaleBar: true,
     showNorthArrow: true,
+    showLegend: defaultMapSpec().style.showLegend,
+    // Как в renderBaseMap: лес в легенде — если слой реально непустой.
+    hasForest: (() => {
+      for (let i = 3; i < rendered.forestLayer.length; i += 4) if (rendered.forestLayer[i] > 0) return true;
+      return false;
+    })(),
+    settlements: null,
     style: MODERN_TOPOGRAPHIC_STYLE,
   };
   drawDeterministicOverlays(again, opts);
@@ -4239,6 +4252,122 @@ const WATER_DEFAULT = { landWaterRatio: 0.3, lakeShare: 0, riverDensity: 0.5, ca
   assert(waterAtSea, "ит.24: вода в dem.tif не глубже уровня моря");
   const err = Math.abs(landMax - tstats.maxElevationM) / Math.max(1, tstats.maxElevationM - tstats.seaLevelM);
   assert(err <= 0.005, `ит.24: максимум суши в dem.tif ≈ maxElevationM (отклонение ${(err * 100).toFixed(3)}%)`);
+}
+
+/* ---------- Итерация 25: поселения ---------- */
+
+// 75.1 Размещение: детерминизм, суша, границы, minDistance, size
+{
+  const spec = demSpec(64);
+  spec.settlements.count = 12;
+  spec.settlements.placement.minDistanceKm = 5;
+  const terrain = generateDem(spec, "seed-settle");
+  const hydro = runHydrology(terrain, WATER_DEFAULT, terrain.stats.seaLevelM, terrain.stats.maxElevationM);
+  const a = placeSettlements(spec, terrain, hydro, "seed-settle");
+  const b = placeSettlements(spec, terrain, hydro, "seed-settle");
+  assert(JSON.stringify(a.points) === JSON.stringify(b.points), "ит.25: размещение детерминировано");
+  assert(a.stats.algoVersion === SETTLEMENTS_ALGO_VERSION, "ит.25: версия алгоритма зафиксирована");
+  assert(a.points.length > 0 && a.points.length <= spec.settlements.count, "ит.25: placed ≤ requested");
+  for (const p of a.points) {
+    const xi = Math.round(p.x);
+    const yi = Math.round(p.y);
+    assert(xi >= 0 && yi >= 0 && xi < terrain.width && yi < terrain.height, "ит.25: точка в пределах сетки");
+    assert(terrain.waterMask[yi * terrain.width + xi] === 0, "ит.25: точка на суше");
+    assert(p.size >= spec.settlements.minSize && p.size <= spec.settlements.maxSize, "ит.25: size в градации 1..10");
+  }
+  // minDistanceKm: попарные расстояния (допуск — округление до ячейки).
+  const minCells = spec.settlements.placement.minDistanceKm / terrain.cellSizeKm;
+  for (let i = 0; i < a.points.length; i += 1) {
+    for (let j = i + 1; j < a.points.length; j += 1) {
+      const dx = a.points[i].x - a.points[j].x;
+      const dy = a.points[i].y - a.points[j].y;
+      assert(Math.sqrt(dx * dx + dy * dy) >= minCells - 1e-9, "ит.25: minDistanceKm соблюдается");
+    }
+  }
+}
+// 75.2 Флаги близости: nearRivers смещает распределение к рекам
+{
+  const spec = demSpec(64);
+  spec.settlements.count = 15;
+  spec.settlements.placement.nearRivers = false;
+  const terrain = generateDem(spec, "seed-settle-rivers");
+  const hydro = runHydrology(terrain, WATER_DEFAULT, terrain.stats.seaLevelM, terrain.stats.maxElevationM);
+  if (hydro.stats.riversTotal > 0) {
+    const without = placeSettlements(spec, terrain, hydro, "seed-settle-rivers");
+    const specNear = demSpec(64);
+    specNear.settlements.count = 15;
+    specNear.settlements.placement.nearRivers = true;
+    const withNear = placeSettlements(specNear, terrain, hydro, "seed-settle-rivers");
+    assert(
+      withNear.stats.avgDistToRiverKm <= without.stats.avgDistToRiverKm,
+      `ит.25: nearRivers смещает к рекам (${withNear.stats.avgDistToRiverKm} ≤ ${without.stats.avgDistToRiverKm})`,
+    );
+  }
+}
+// 75.3 count=0 → пустой результат без ошибок
+{
+  const spec = demSpec(32);
+  spec.settlements.count = 0;
+  const terrain = generateDem(spec, "seed-settle-zero");
+  const res = placeSettlements(spec, terrain, null, "seed-settle-zero");
+  assert(res.points.length === 0 && res.stats.placed === 0 && res.stats.requested === 0, "ит.25: count=0 — пусто");
+  const gj = JSON.parse(settlementsToGeoJson([], 1)) as { type: string; features: unknown[] };
+  assert(gj.type === "FeatureCollection" && gj.features.length === 0, "ит.25: пустой geojson валидный");
+}
+// 75.4 drawSettlements: рисует; size=10 крупнее size=1
+{
+  const w = 64;
+  const h = 64;
+  const blank = new Uint8ClampedArray(w * h * 4).fill(255);
+  const small = new Uint8ClampedArray(blank);
+  drawSettlements(small, w, h, [{ x: 32, y: 32, size: 1, distToWaterKm: 1, distToRiverKm: 1 }]);
+  const big = new Uint8ClampedArray(blank);
+  drawSettlements(big, w, h, [{ x: 32, y: 32, size: 10, distToWaterKm: 1, distToRiverKm: 1 }]);
+  const countDiff = (a: Uint8ClampedArray): number => {
+    let c = 0;
+    for (let i = 0; i < a.length; i += 1) if (a[i] !== blank[i]) c += 1;
+    return c;
+  };
+  const smallDiff = countDiff(small);
+  const bigDiff = countDiff(big);
+  assert(smallDiff > 0, "ит.25: символ поселения рисуется");
+  assert(bigDiff > smallDiff, "ит.25: size=10 заметно крупнее size=1");
+}
+// 75.5 Полный прогон: артефакты, geojson по placed, блок settlements
+{
+  const spec = defaultMapSpec();
+  spec.settlements.count = 8;
+  const res = await runMock(spec, "seed-settle-pipe");
+  const ssArt = res.version.artifacts.find((a) => a.name === "settlements_stats.json");
+  assert(ssArt !== undefined, "ит.25: settlements_stats.json создан");
+  const ss = JSON.parse(res.contents[ssArt!.id]) as { requested: number; placed: number; algoVersion: string };
+  assert(ss.requested === 8 && ss.placed <= 8 && ss.algoVersion === SETTLEMENTS_ALGO_VERSION, "ит.25: stats численный");
+  const gjArt = res.version.artifacts.find((a) => a.name === "settlements.geojson");
+  const gj = JSON.parse(res.contents[gjArt!.id]) as { type: string; features: { properties: { size: number } }[] };
+  assert(gj.type === "FeatureCollection" && gj.features.length === ss.placed, "ит.25: geojson по числу точек");
+  assert(
+    gj.features.every((f) => f.properties.size >= 1 && f.properties.size <= 10),
+    "ит.25: size в geojson 1..10",
+  );
+  const finalStats = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "stats.json")!.id]) as {
+    settlements: { placed: number } | null;
+    stages: { settlements: string };
+  };
+  assert(
+    finalStats.settlements !== null && finalStats.settlements.placed === ss.placed && finalStats.stages.settlements === SETTLEMENTS_ALGO_VERSION,
+    "ит.25: блок settlements в итоговом stats.json",
+  );
+}
+// 75.6 count=0 в пайплайне: блок null, geojson пустой
+{
+  const spec = defaultMapSpec();
+  spec.settlements.count = 0;
+  const res = await runMock(spec, "seed-settle-zero-pipe");
+  const gjArt = res.version.artifacts.find((a) => a.name === "settlements.geojson");
+  const gj = JSON.parse(res.contents[gjArt!.id]) as { features: unknown[] };
+  assert(gj.features.length === 0, "ит.25: count=0 — geojson пустой");
+  const finalStats = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "stats.json")!.id]) as { settlements: unknown };
+  assert(finalStats.settlements === null, "ит.25: count=0 — блок settlements отсутствует");
 }
 
 console.log(`\nВсе ${passed} проверок пройдены`);

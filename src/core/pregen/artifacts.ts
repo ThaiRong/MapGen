@@ -63,7 +63,7 @@ export const PLACEHOLDER_PNG_DATAURL =
 export const STUB_NOTE = "заглушка: этап не реализован (итерация 18)";
 
 /** Версии приложения и этапов — для воспроизводимости (ТЗ §18). */
-export const PREGEN_VERSION = { app: "mapgen", pregenPipeline: "23.1" } as const;
+export const PREGEN_VERSION = { app: "mapgen", pregenPipeline: "25.1" } as const;
 
 /**
  * request.json: спека запуска. Белый список — сама MapSpec: в ней нет
@@ -108,12 +108,13 @@ export function buildStatsJson(
   hydrology?: HydrologyStats | null,
   render?: RenderResult["stats"] | null,
   ai?: { enabled: boolean; provider: string; applied: boolean; strength: number } | null,
+  settlements?: { requested: number; placed: number; avgDistToWaterKm: number; avgDistToRiverKm: number } | null,
 ): string {
   return JSON.stringify(
     {
       generator: PREGEN_VERSION,
       seed: version.seed,
-      stages: { terrain: "20.1", hydrology: "21.1", rendering: "22.1", ai_stylization: "23.1", compositing: "23.1" },
+      stages: { terrain: "20.1", hydrology: "21.1", rendering: "22.1", ai_stylization: "23.1", compositing: "23.1", settlements: "25.1" },
       terrain: terrain
         ? {
             landMax: terrain.landMax,
@@ -153,6 +154,14 @@ export function buildStatsJson(
             provider: ai.provider,
             applied: ai.applied,
             strength: ai.strength,
+          }
+        : null,
+      settlements: settlements && settlements.requested > 0
+        ? {
+            requested: settlements.requested,
+            placed: settlements.placed,
+            avgDistToWaterKm: settlements.avgDistToWaterKm,
+            avgDistToRiverKm: settlements.avgDistToRiverKm,
           }
         : null,
       artifactsTotal: version.artifacts.length,
