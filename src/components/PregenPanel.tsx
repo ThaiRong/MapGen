@@ -173,6 +173,28 @@ function readRenderStats(v: GenerationVersion, contents: Record<string, string>)
   }
 }
 
+/** Читает ai_result.json версии (мягко, итерация 23). */
+function readAiResult(
+  v: GenerationVersion,
+  contents: Record<string, string>,
+): { provider: string; metadata: Record<string, unknown>; warnings: string[] } | null {
+  const art = v.artifacts.find((a) => a.name === "ai_result.json");
+  const raw = art ? contents[art.id] : undefined;
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { provider?: unknown; metadata?: unknown; warnings?: unknown };
+    return typeof parsed === "object" && parsed !== null
+      ? {
+          provider: typeof parsed.provider === "string" ? parsed.provider : "unknown",
+          metadata: typeof parsed.metadata === "object" && parsed.metadata !== null ? (parsed.metadata as Record<string, unknown>) : {},
+          warnings: Array.isArray(parsed.warnings) ? (parsed.warnings as string[]) : [],
+        }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /* ================= Секции формы ================= */
 
 function Slider({
@@ -546,6 +568,7 @@ function VersionsBlock({
         const finalUrl = finalArt ? contents[finalArt.id] : undefined;
         const isRealFinal = typeof finalUrl === "string" && finalUrl.startsWith("data:image");
         const render = readRenderStats(v, contents);
+        const aiResult = readAiResult(v, contents);
         return (
           <div key={v.id} className="field" style={{ borderTop: "1px solid var(--border, #444)", paddingTop: 4 }}>
             <div>
@@ -573,6 +596,12 @@ function VersionsBlock({
                       {" · "}уровней: {render.levelsTotal}
                       {" · "}подписей: {render.labelsTotal}
                       {" · "}линейка: {render.scaleBarKm} км
+                    </>
+                  )}
+                  {aiResult && (
+                    <>
+                      {" · "}AI-стилизация: применена ({aiResult.provider}
+                      {typeof aiResult.metadata.model === "string" ? `, ${aiResult.metadata.model}` : ""})
                     </>
                   )}
                 </div>

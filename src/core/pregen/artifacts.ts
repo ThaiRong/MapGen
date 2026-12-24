@@ -63,7 +63,7 @@ export const PLACEHOLDER_PNG_DATAURL =
 export const STUB_NOTE = "заглушка: этап не реализован (итерация 18)";
 
 /** Версии приложения и этапов — для воспроизводимости (ТЗ §18). */
-export const PREGEN_VERSION = { app: "mapgen", pregenPipeline: "22.1" } as const;
+export const PREGEN_VERSION = { app: "mapgen", pregenPipeline: "23.1" } as const;
 
 /**
  * request.json: спека запуска. Белый список — сама MapSpec: в ней нет
@@ -99,19 +99,21 @@ export function buildProvenanceJson(version: GenerationVersion): string {
  * stats.json: структурная статистика версии. Детерминирована от спеки
  * и зерна — без времени и случайности. Итерация 20 добавляет блок
  * terrain (максимум суши, доля воды), итерация 21 — hydrology
- * (реки, сток, диагностика циклов).
+ * (реки, сток, диагностика циклов), итерация 22 — render, итерация
+ * 23 — ai (включён/провайдер/применён/сила; null если AI выключен).
  */
 export function buildStatsJson(
   version: GenerationVersion,
   terrain?: DemStats | null,
   hydrology?: HydrologyStats | null,
   render?: RenderResult["stats"] | null,
+  ai?: { enabled: boolean; provider: string; applied: boolean; strength: number } | null,
 ): string {
   return JSON.stringify(
     {
       generator: PREGEN_VERSION,
       seed: version.seed,
-      stages: { terrain: "20.1", hydrology: "21.1", rendering: "22.1", compositing: "mock" },
+      stages: { terrain: "20.1", hydrology: "21.1", rendering: "22.1", ai_stylization: "23.1", compositing: "23.1" },
       terrain: terrain
         ? {
             landMax: terrain.landMax,
@@ -145,9 +147,16 @@ export function buildStatsJson(
             layers: render.layers,
           }
         : null,
+      ai: ai
+        ? {
+            enabled: ai.enabled,
+            provider: ai.provider,
+            applied: ai.applied,
+            strength: ai.strength,
+          }
+        : null,
       artifactsTotal: version.artifacts.length,
       warningsTotal: version.warnings.length,
-      note: "численный этап компоновки не реализован (итерация 23)",
     },
     null,
     2,

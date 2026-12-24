@@ -493,6 +493,86 @@ function drawFrame(rgba: Uint8ClampedArray, width: number, height: number, style
 
 /* ---------- Компоновка (ТЗ §11, порядок слоёв) ---------- */
 
+export interface DeterministicOverlaysOptions {
+  width: number;
+  height: number;
+  cellSizeKm: number;
+  contours: { segments: ContourSegment[]; levels: number[] };
+  /** Речная маска (null — рек нет). */
+  riverMask: Uint8Array | null;
+  /** Интервал горизонталей — для фильтра подписей index-уровней. */
+  contourIntervalM: number;
+  indexContourEvery: number;
+  showScaleBar: boolean;
+  showNorthArrow: boolean;
+  style: RenderStyle;
+}
+
+/**
+ * Детерминированные верхние слои (ТЗ §15, п.4): горизонтали, подписи
+ * высот, реки, рамка/линейка/стрелка. Вызывается и из renderBaseMap,
+ * и из AI-композитинга (итерация 23) — после AI-текстуры картографика
+ * наносится повторно поверх неё.
+ */
+export function drawDeterministicOverlays(
+  base: Uint8ClampedArray,
+  opts: DeterministicOverlaysOptions,
+): { labelsTotal: number } {
+  const { width, height, cellSizeKm, contours, riverMask, contourIntervalM, indexContourEvery, style } = opts;
+  for (const seg of contours.segments) {
+    const color = seg.index ? style.contourIndexColor : style.contourColor;
+    const x0 = Math.round(seg.x1);
+    const y0 = Math.round(seg.y1);
+    const x1 = Math.round(seg.x2);
+    const y1 = Math.round(seg.y2);
+    const steps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
+    for (let sIdx = 0; sIdx <= steps; sIdx += 1) {
+      const px = Math.round(x0 + ((x1 - x0) * sIdx) / steps);
+      const py = Math.round(y0 + ((y1 - y0) * sIdx) / steps);
+      if (px < 0 || py < 0 || px >= width || py >= height) continue;
+      const o = (py * width + px) * 4;
+      base[o] = color[0];
+      base[o + 1] = color[1];
+      base[o + 2] = color[2];
+      base[o + 3] = 255;
+      // Index — утолщённая (второй ряд пикселей).
+      if (seg.index && py + 1 < height) {
+        const o2 = ((py + 1) * width + px) * 4;
+        base[o2] = color[0];
+        base[o2 + 1] = color[1];
+        base[o2 + 2] = color[2];
+        base[o2 + 3] = 255;
+      }
+    }
+  }
+  // Подписи высот: до 3 на index-уровень (MVP без collision avoidance).
+  let labelsTotal = 0;
+  const labelLevels = contours.levels.filter(
+    (l) => indexContourEvery > 0 && Math.round(l / contourIntervalM) % indexContourEvery === 0,
+  );
+  for (const level of labelLevels) {
+    const cells: number[] = [];
+    for (const seg of contours.segments) {
+      if (seg.elevation === level) cells.push(Math.round(seg.x1), Math.round(seg.y1));
+    }
+    const take = Math.min(3, Math.floor(cells.length / 2));
+    for (let t = 0; t < take; t += 1) {
+      const ci = Math.floor(((t + 0.5) / take) * (cells.length / 2)) * 2;
+      drawLabel(base, width, height, cells[ci], cells[ci + 1] - 8, level, style.labelColor);
+      labelsTotal += 1;
+    }
+  }
+  // Реки.
+  if (riverMask) {
+    overlay(base, width, height, riverMask, style.riverColor, 1);
+  }
+  // Оформление: масштабная линейка, стрелка, рамка.
+  if (opts.showScaleBar) drawScaleBar(base, width, height, cellSizeKm, style);
+  if (opts.showNorthArrow) drawNorthArrow(base, width, height, style);
+  drawFrame(base, width, height, style);
+  return { labelsTotal };
+}
+
 export interface RenderResult {
   baseRgba: Uint8ClampedArray;
   hillshadeRgba: Uint8ClampedArray;
@@ -500,6 +580,8 @@ export interface RenderResult {
   forestLayer: Uint8ClampedArray;
   waterLayer: Uint8ClampedArray;
   contoursGeoJson: string;
+  /** Сырые горизонтали — нужны AI-композитингу (итерация 23). */
+  contours: { segments: ContourSegment[]; levels: number[] };
   stats: {
     algoVersion: string;
     contourIntervalM: number;
@@ -585,58 +667,21 @@ export function renderBaseMap(
     ? autoContourInterval(Math.max(1, maxElev - sea))
     : (st.contourIntervalM as number);
   const contours = extractContours(dem, waterMask, width, height, Math.max(1, interval), st.indexContourEvery);
-  for (const seg of contours.segments) {
-    const color = seg.index ? style.contourIndexColor : style.contourColor;
-    const x0 = Math.round(seg.x1);
-    const y0 = Math.round(seg.y1);
-    const x1 = Math.round(seg.x2);
-    const y1 = Math.round(seg.y2);
-    const steps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
-    for (let sIdx = 0; sIdx <= steps; sIdx += 1) {
-      const px = Math.round(x0 + ((x1 - x0) * sIdx) / steps);
-      const py = Math.round(y0 + ((y1 - y0) * sIdx) / steps);
-      if (px < 0 || py < 0 || px >= width || py >= height) continue;
-      const o = (py * width + px) * 4;
-      base[o] = color[0];
-      base[o + 1] = color[1];
-      base[o + 2] = color[2];
-      base[o + 3] = 255;
-      // Index — утолщённая (второй ряд пикселей).
-      if (seg.index && py + 1 < height) {
-        const o2 = ((py + 1) * width + px) * 4;
-        base[o2] = color[0];
-        base[o2 + 1] = color[1];
-        base[o2 + 2] = color[2];
-        base[o2 + 3] = 255;
-      }
-    }
-  }
-  // Подписи высот: до 3 на index-уровень (MVP без collision avoidance).
-  let labelsTotal = 0;
-  const labelLevels = contours.levels.filter(
-    (l) => st.indexContourEvery > 0 && Math.round(l / interval) % st.indexContourEvery === 0,
-  );
-  for (const level of labelLevels) {
-    const cells: number[] = [];
-    for (const seg of contours.segments) {
-      if (seg.elevation === level) cells.push(Math.round(seg.x1), Math.round(seg.y1));
-    }
-    const take = Math.min(3, Math.floor(cells.length / 2));
-    for (let t = 0; t < take; t += 1) {
-      const ci = Math.floor(((t + 0.5) / take) * (cells.length / 2)) * 2;
-      drawLabel(base, width, height, cells[ci], cells[ci + 1] - 8, level, style.labelColor);
-      labelsTotal += 1;
-    }
-  }
-  // 8. Реки.
-  if (hydrology) {
-    overlay(base, width, height, hydrology.riverMask, style.riverColor, 1);
-  }
-  // 11. Оформление: масштабная линейка, стрелка, рамка.
+  // 7–11. Детерминированные верхние слои (итерация 23: та же функция
+  // повторно наносит их поверх AI-текстуры при композитинге).
   const scaleBarKm = niceScaleBarKm((width * cellSizeKm) / 5);
-  if (st.showScaleBar) drawScaleBar(base, width, height, cellSizeKm, style);
-  if (st.showNorthArrow) drawNorthArrow(base, width, height, style);
-  drawFrame(base, width, height, style);
+  const { labelsTotal } = drawDeterministicOverlays(base, {
+    width,
+    height,
+    cellSizeKm,
+    contours,
+    riverMask: hydrology ? hydrology.riverMask : null,
+    contourIntervalM: Math.max(1, interval),
+    indexContourEvery: st.indexContourEvery,
+    showScaleBar: st.showScaleBar,
+    showNorthArrow: st.showNorthArrow,
+    style,
+  });
 
   const features = contours.segments.map((s, i) => ({
     type: "Feature",
@@ -657,6 +702,7 @@ export function renderBaseMap(
     forestLayer,
     waterLayer,
     contoursGeoJson: JSON.stringify({ type: "FeatureCollection", features }, null, 2),
+    contours,
     stats: {
       algoVersion: RENDER_ALGO_VERSION,
       contourIntervalM: Math.max(1, interval),

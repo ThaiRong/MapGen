@@ -33,8 +33,15 @@ import { demGridSize, generateDem } from "./terrain";
 import type { DemResult, DemStats } from "./terrain";
 import { riversOverlayRgba, riversToGeoJson, runHydrology } from "./hydrology";
 import type { HydrologyResult, HydrologyStats } from "./hydrology";
-import { renderBaseMap } from "./renderer";
+import { renderBaseMap, drawDeterministicOverlays, MODERN_TOPOGRAPHIC_STYLE } from "./renderer";
 import type { RenderResult } from "./renderer";
+import {
+  buildNegativePrompt,
+  buildPrompt,
+  compositeAiTexture,
+  MockProvider,
+} from "./ai";
+import type { AIProvider, AIRequest, AIResult } from "./ai";
 import {
   buildSketchMasks,
   classifyRgba,
@@ -69,6 +76,13 @@ export interface PipelineHooks {
    * dataUrl не парсит; без декодера схема не применяется (предупреждение).
    */
   decodeSketchImage?: (dataUrl: string) => Promise<{ rgba: Uint8ClampedArray; width: number; height: number }>;
+  /**
+   * AI-провайдер для provider="local"/"external" (итерация 23): ядро не
+   * знает о fetch — провайдер инъецируется из UI-слоя. Mock-провайдер
+   * живёт в ядре и хука не требует. Отсутствие хука при включённом
+   * внешнем провайдере — предупреждение «AI не применён», final = base.
+   */
+  aiProvider?: AIProvider;
 }
 
 export class PipelineCancelled extends Error {
@@ -107,10 +121,13 @@ const STAGES: StageDef[] = [
   },
 ];
 
-const STUB_WARNING: Record<string, string> = {
-  ai_stylization: "Этап «AI-стилизация» — mock-провайдер, не реализован (итерация 23)",
-  compositing: "Этап «Компоновка» — заглушка (итерация 23)",
-};
+/** Статистика AI-этапа для итогового stats.json (итерация 23). */
+export interface AiStageStats {
+  enabled: boolean;
+  provider: string;
+  applied: boolean;
+  strength: number;
+}
 
 /** base64 без btoa: ядро работает и в Node, и в браузере. */
 const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -159,6 +176,11 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
   let hydrologyResult: HydrologyResult | null = null;
   let hydrologyStats: HydrologyStats | null = null;
   let renderStats: RenderResult["stats"] | null = null;
+  /** Полный результат рендера (слои + горизонтали) для AI и композитинга. */
+  let renderResult: RenderResult | null = null;
+  /** Успешный результат AI-этапа (null — AI не применён, final = base). */
+  let aiResult: AIResult | null = null;
+  let aiStageStats: AiStageStats | null = null;
   /** Маски схемы, применённые на этапе terrain (для покрова в рендере). */
   let sketchMasksApplied: ReturnType<typeof buildSketchMasks> | undefined;
   const update = (next: GenerationVersion): void => {
@@ -294,25 +316,24 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
     addArtifact("rivers.geojson", "json", riversToGeoJson(hydro.polylines, terrainResult.cellSizeKm));
   };
 
-  /** Настоящий этап рендера (итерация 22): слои ТЗ §11 → base/final. */
+  /** Настоящий этап рендера (итерация 22): слои ТЗ §11 → base и слои. */
   const runRenderingStage = (): void => {
     if (!terrainResult || !terrainStats) {
       update(warn(current, "Рендер пропущен: DEM этапа рельефа недоступен"));
       return;
     }
     const rendered = renderBaseMap(current.spec, terrainResult, hydrologyResult, sketchMasksApplied);
+    renderResult = rendered;
     renderStats = rendered.stats;
     const w = terrainResult.width;
     const h = terrainResult.height;
     if (!hooks.encodePng) {
       update(warn(current, "Кодировщик PNG не подключён: слои рендера — placeholder"));
-      for (const name of ["base_map.png", "final_map.png", "hillshade.png", "hypsometry.png", "forest.png", "water.png"]) {
+      for (const name of ["base_map.png", "hillshade.png", "hypsometry.png", "forest.png", "water.png"]) {
         addArtifact(name, "png", PLACEHOLDER_PNG_DATAURL, STUB_NOTE);
       }
     } else {
       addArtifact("base_map.png", "png", hooks.encodePng(rendered.baseRgba, w, h));
-      // AI выключен (mock — итерация 23): финальная карта = базовая.
-      addArtifact("final_map.png", "png", hooks.encodePng(rendered.baseRgba, w, h), "AI не применялся: final = base (итерация 23)");
       addArtifact("hillshade.png", "png", hooks.encodePng(rendered.hillshadeRgba, w, h));
       addArtifact("hypsometry.png", "png", hooks.encodePng(rendered.hypsometryLayer, w, h));
       addArtifact("forest.png", "png", hooks.encodePng(rendered.forestLayer, w, h));
@@ -320,6 +341,161 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
     }
     addArtifact("contours.geojson", "json", rendered.contoursGeoJson);
     addArtifact("render_stats.json", "json", JSON.stringify(rendered.stats, null, 2));
+  };
+
+  /**
+   * Настоящий AI-этап (итерация 23): промпт из спеки, провайдер,
+   * текстура. Отказ AI не уничтожает базовую карту (ТЗ §14) —
+   * предупреждение, final останется base.
+   */
+  const runAiStage = async (): Promise<void> => {
+    aiStageStats = {
+      enabled: true,
+      provider: current.spec.ai.provider,
+      applied: false,
+      strength: current.spec.ai.strength,
+    };
+    if (!renderResult || !terrainResult || !terrainStats) {
+      update(warn(current, "AI-стилизация пропущена: нет базовой карты этапа рендера"));
+      return;
+    }
+    const prompt = buildPrompt(current.spec, terrainStats, hydrologyStats);
+    addArtifact("prompt.txt", "json", prompt);
+    const provider: AIProvider | undefined =
+      current.spec.ai.provider === "mock" ? new MockProvider() : hooks.aiProvider;
+    if (!provider) {
+      update(
+        warn(
+          current,
+          current.spec.ai.provider === "external"
+            ? "AI не применён: внешний провайдер не выбран (ТЗ §14 — реализуется только под конкретный сервис)"
+            : "AI не применён: локальный провайдер не подключён (сервер модели не настроен)",
+        ),
+      );
+      return;
+    }
+    const caps = provider.capabilities();
+    const w = terrainResult.width;
+    const h = terrainResult.height;
+    const request: AIRequest = {
+      prompt,
+      seed: current.seed,
+      width: w,
+      height: h,
+      strength: current.spec.ai.strength,
+      image: { rgba: renderResult.baseRgba, width: w, height: h },
+    };
+    if (caps.negativePrompt) {
+      request.negativePrompt = buildNegativePrompt();
+    } else {
+      update(warn(current, "AI: negative prompt не поддерживается провайдером — не передан"));
+    }
+    if (current.spec.ai.useControlImages) {
+      if (caps.controlImages) {
+        request.controlImages = [
+          { name: "hillshade", rgba: renderResult.hillshadeRgba, width: w, height: h },
+          { name: "water", rgba: renderResult.waterLayer, width: w, height: h },
+        ];
+      } else {
+        update(warn(current, "AI: управляющие изображения не переданы — провайдер их не поддерживает"));
+      }
+    }
+    try {
+      provider.validate(request);
+      const result = await provider.generate(request);
+      aiResult = result;
+      aiStageStats = { ...aiStageStats, applied: true };
+      if (hooks.encodePng) {
+        addArtifact("ai_texture.png", "png", hooks.encodePng(result.rgba, result.width, result.height));
+      }
+      addArtifact(
+        "ai_result.json",
+        "json",
+        JSON.stringify(
+          { provider: result.metadata.provider ?? current.spec.ai.provider, metadata: result.metadata, warnings: result.warnings },
+          null,
+          2,
+        ),
+      );
+      for (const w2 of result.warnings) {
+        update(warn(current, `AI: ${w2}`));
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "неизвестная ошибка провайдера";
+      update(warn(current, `AI не применён: ${message}`));
+      aiResult = null;
+      aiStageStats = { ...aiStageStats, applied: false };
+    }
+  };
+
+  /**
+   * Настоящий композитинг (итерация 23, ТЗ §15): AI-текстура в
+   * разрешённых масках с ограниченной силой; вода/берег — побайтово из
+   * базы; детерминированные слои наносятся повторно поверх текстуры.
+   */
+  const runCompositingStage = (): void => {
+    if (!renderResult || !terrainResult) {
+      update(warn(current, "Компоновка пропущена: нет базовой карты этапа рендера"));
+      return;
+    }
+    const w = terrainResult.width;
+    const h = terrainResult.height;
+    if (aiResult) {
+      try {
+        const composite = compositeAiTexture(
+          renderResult.baseRgba,
+          aiResult.rgba,
+          terrainResult.waterMask,
+          w,
+          h,
+          current.spec.ai.strength,
+        );
+        // Повторно поверх AI-текстуры: горизонтали, подписи, реки, рамка.
+        const overlays = drawDeterministicOverlays(composite.rgba, {
+          width: w,
+          height: h,
+          cellSizeKm: terrainResult.cellSizeKm,
+          contours: renderResult.contours,
+          riverMask: hydrologyResult ? hydrologyResult.riverMask : null,
+          contourIntervalM: renderResult.stats.contourIntervalM,
+          indexContourEvery: current.spec.style.indexContourEvery,
+          showScaleBar: current.spec.style.showScaleBar,
+          showNorthArrow: current.spec.style.showNorthArrow,
+          style: MODERN_TOPOGRAPHIC_STYLE,
+        });
+        if (hooks.encodePng) {
+          addArtifact("final_map.png", "png", hooks.encodePng(composite.rgba, w, h));
+        }
+        addArtifact(
+          "composite_stats.json",
+          "json",
+          JSON.stringify({ ...composite.stats, labelsTotal: overlays.labelsTotal }, null, 2),
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "неизвестная ошибка композитинга";
+        update(warn(current, `AI не применён: композитинг не выполнен (${message})`));
+        aiStageStats = aiStageStats ? { ...aiStageStats, applied: false } : null;
+        if (hooks.encodePng) {
+          addArtifact("final_map.png", "png", hooks.encodePng(renderResult.baseRgba, w, h), "AI не применён: final = base");
+        } else {
+          addArtifact("final_map.png", "png", PLACEHOLDER_PNG_DATAURL, STUB_NOTE);
+        }
+        addArtifact("composite_stats.json", "json", JSON.stringify({ applied: false }, null, 2));
+      }
+      return;
+    }
+    // AI выключен или не применён: финальная карта = базовая (честно).
+    if (hooks.encodePng) {
+      addArtifact(
+        "final_map.png",
+        "png",
+        hooks.encodePng(renderResult.baseRgba, w, h),
+        current.spec.ai.enabled ? "AI не применён: final = base" : "AI выключен: final = base",
+      );
+    } else {
+      addArtifact("final_map.png", "png", PLACEHOLDER_PNG_DATAURL, STUB_NOTE);
+    }
+    addArtifact("composite_stats.json", "json", JSON.stringify({ applied: false }, null, 2));
   };
 
   try {
@@ -338,8 +514,6 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
       update(advance(current, def.stage, percent, def.label));
       await hooks.sleep(0);
       abortIfNeeded();
-      const warning = STUB_WARNING[def.stage];
-      if (warning) update(warn(current, warning));
       if (def.stage === "terrain") {
         await runTerrainStage();
         continue;
@@ -352,11 +526,19 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
         runRenderingStage();
         continue;
       }
+      if (def.stage === "ai_stylization") {
+        await runAiStage();
+        continue;
+      }
+      if (def.stage === "compositing") {
+        runCompositingStage();
+        continue;
+      }
       for (const a of def.artifacts) {
         if (a.name === "request.json") {
           addArtifact(a.name, a.kind, buildRequestJson(current.spec, current.seed));
         } else if (a.name === "stats.json") {
-          addArtifact(a.name, a.kind, buildStatsJson(current, terrainStats, hydrologyStats, renderStats));
+          addArtifact(a.name, a.kind, buildStatsJson(current, terrainStats, hydrologyStats, renderStats, aiStageStats));
         } else if (a.name === "provenance.json") {
           addArtifact(a.name, a.kind, buildProvenanceJson(current));
         } else {

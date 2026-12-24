@@ -121,8 +121,19 @@ import {
 } from "../src/core/pregen/hydrology";
 import type { DemResult } from "../src/core/pregen/terrain";
 import {
+  AI_ALGO_VERSION,
+  AiError,
+  buildNegativePrompt,
+  buildPrompt,
+  compositeAiTexture,
+  MockProvider,
+  protectedMask,
+} from "../src/core/pregen/ai";
+import type { AIProvider, AIRequest, AIResult } from "../src/core/pregen/ai";
+import {
   autoContourInterval,
   coverMask,
+  drawDeterministicOverlays,
   drawText,
   extractContours,
   hillshade,
@@ -3069,9 +3080,8 @@ assert(
     "ит.18: содержимое каждого артефакта записано",
   );
   assert(
-    res18.version.warnings.some((w) => w.includes("Компоновка")) &&
-      res18.version.warnings.every((w) => w.includes("Компоновка") || w.includes("Гидрография:")),
-    "ит.18/22: из заглушек осталась только «Компоновка» (итерация 23)",
+    res18.version.warnings.every((w) => !w.includes("заглушка") && !w.includes("не реализован")),
+    "ит.18/23: предупреждений-заглушек в пайплайне больше нет",
   );
   assert(res18.version.finishedAt === "2026-12-21T00:00:01.000Z", "ит.18: время завершения инъектируется");
 }
@@ -3092,7 +3102,7 @@ assert(
   const withAi = defaultMapSpec();
   withAi.ai.enabled = true;
   const resAi = await runMock(withAi, "seed-ai");
-  assert(resAi.version.warnings.some((w) => w.includes("AI-стилизация")), "ит.18: AI включён — mock-предупреждение есть");
+  assert(resAi.version.warnings.some((w) => w.includes("mock-провайдер")), "ит.18/23: AI включён — mock-предупреждение есть");
 }
 // 68.7 Отмена: статус cancelled, частичные артефакты помечены
 {
@@ -3837,6 +3847,284 @@ const WATER_DEFAULT = { landWaterRatio: 0.3, lakeShare: 0, riverDensity: 0.5, ca
   };
   assert(finalStats.render !== null && finalStats.stages.rendering === RENDER_ALGO_VERSION, "ит.22: итоговый stats.json содержит блок render");
   assert(!res.version.warnings.some((w) => w.includes("Рендер» — заглушка")), "ит.22: предупреждение-заглушка рендера убрана");
+}
+
+/* ---------- Итерация 23: AI — PromptBuilder, провайдеры, композитинг ---------- */
+
+// 73.1 Промпт: детерминизм, обязательные части, запреты (ТЗ §13)
+{
+  const spec = demSpec(64);
+  const terrain = generateDem(spec, "seed-ai-prompt");
+  const p1 = buildPrompt(spec, terrain.stats, null);
+  const p2 = buildPrompt(spec, terrain.stats, null);
+  assert(p1 === p2, "ит.23: промпт детерминирован");
+  assert(p1.includes("no text") && p1.includes("Preserve") && p1.includes("texture"), "ит.23: обязательные части промпта");
+  assert(
+    !p1.includes("http") && !p1.includes("C:\\") && !p1.toLowerCase().includes("api_key"),
+    "ит.23: промпт без URL, путей и ключей",
+  );
+  // Числовых отметок высот в промпте нет (ТЗ §13: max_elevation_m не как надпись).
+  const elevStr = String(Math.round(terrain.stats.maxElevationM));
+  assert(elevStr.length < 3 || !p1.includes(elevStr), "ит.23: промпт без числовых отметок высот");
+  // Реки упоминаются только при наличии речной сети.
+  const hydro = runHydrology(terrain, WATER_DEFAULT, terrain.stats.seaLevelM, terrain.stats.maxElevationM);
+  const pHydro = buildPrompt(spec, terrain.stats, hydro.stats);
+  if (hydro.stats.riversTotal > 0) {
+    assert(pHydro.includes("river"), "ит.23: речная сеть упомянута в промпте");
+  } else {
+    assert(!pHydro.includes("river drainage"), "ит.23: без рек речная сеть не упоминается");
+  }
+}
+// 73.2 Negative prompt — отдельной строкой, только по флагу поддержки
+{
+  const neg = buildNegativePrompt();
+  assert(neg.includes("text") && neg.includes("labels"), "ит.23: negative prompt запрещает текст");
+  // Провайдер без поддержки negative: пайплайн не передаёт его и предупреждает.
+  const fakeCaps = {
+    imageToImage: true,
+    controlImages: false,
+    styleReference: false,
+    seedSupport: true,
+    negativePrompt: false,
+    minSize: 16,
+    maxSize: 8192,
+  };
+  let seenRequest: AIRequest | null = null;
+  const fakeProvider: AIProvider = {
+    capabilities: () => fakeCaps,
+    validate: () => undefined,
+    generate: (req: AIRequest) => {
+      seenRequest = req;
+      return Promise.resolve({
+        rgba: new Uint8ClampedArray(req.image.rgba),
+        width: req.width,
+        height: req.height,
+        metadata: { provider: "fake" },
+        warnings: [],
+      });
+    },
+  };
+  const spec = defaultMapSpec();
+  spec.ai.enabled = true;
+  spec.ai.provider = "local";
+  const job = createJob("pg-test-negprompt", { ...spec, output: { ...spec.output, internalGridMax: 256 } }, "seed-neg", "2026-12-24T00:00:00.000Z");
+  let last = job;
+  const res = await runPipeline(job, {
+    onUpdate: (j) => { last = j; },
+    shouldAbort: () => false,
+    sleep: () => Promise.resolve(),
+    now: () => "2026-12-24T00:00:01.000Z",
+    encodePng: (rgba, w, h) => `data:image/png;fake,${w}x${h}:${rgba.length}`,
+    aiProvider: fakeProvider,
+  });
+  assert(seenRequest !== null && seenRequest.negativePrompt === undefined, "ит.23: negative prompt не передан неподдерживающему провайдеру");
+  assert(
+    res.version.warnings.some((w) => w.includes("negative prompt")),
+    "ит.23: предупреждение о неподдерживаемом negative prompt",
+  );
+  assert(last.progress.status !== "failed", "ит.23: задание не падает без negative prompt");
+}
+// 73.3 MockProvider: детерминизм, отличие от входа, валидация
+{
+  const mock = new MockProvider();
+  const w = 32;
+  const h = 32;
+  const img = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h; i += 1) {
+    img[i * 4] = (i * 7) % 256;
+    img[i * 4 + 1] = (i * 5) % 256;
+    img[i * 4 + 2] = (i * 3) % 256;
+    img[i * 4 + 3] = 255;
+  }
+  const req: AIRequest = {
+    prompt: "test",
+    seed: "seed-mock",
+    width: w,
+    height: h,
+    strength: 0.5,
+    image: { rgba: img, width: w, height: h },
+  };
+  const a = await mock.generate(req);
+  const b = await mock.generate(req);
+  let same = a.rgba.length === b.rgba.length;
+  for (let i = 0; i < a.rgba.length; i += 1) if (a.rgba[i] !== b.rgba[i]) same = false;
+  assert(same, "ит.23: mock-провайдер детерминирован побайтово");
+  let differs = false;
+  for (let i = 0; i < a.rgba.length; i += 1) if (a.rgba[i] !== img[i]) differs = true;
+  assert(differs, "ит.23: mock-текстура отличается от входа");
+  assert(a.metadata.provider === "mock" && a.metadata.algoVersion === AI_ALGO_VERSION, "ит.23: metadata mock");
+  assert(a.warnings.some((x) => x.includes("mock-провайдер")), "ит.23: mock честно предупреждает");
+  let threw = false;
+  try {
+    mock.validate({ ...req, prompt: "  " });
+  } catch (e) {
+    threw = e instanceof AiError;
+  }
+  assert(threw, "ит.23: пустой промпт отклонён валидацией");
+}
+// 73.4 protectedMask: вода + береговая линия
+{
+  const w = 5;
+  const h = 5;
+  const water = new Uint8Array(w * h);
+  water[2 * w + 2] = 1;
+  const prot = protectedMask(water, w, h);
+  assert(prot[2 * w + 2] === 1 && prot[1 * w + 1] === 1 && prot[3 * w + 3] === 1, "ит.23: берег защищён вместе с водой");
+  assert(prot[0] === 0 && prot[4 * w + 4] === 0, "ит.23: дальняя суша не защищена");
+}
+// 73.5 compositeAiTexture: размеры, вода побайтово, сила
+{
+  const w = 8;
+  const h = 8;
+  const n = w * h;
+  const water = new Uint8Array(n);
+  water[3 * w + 3] = 1;
+  const base = new Uint8ClampedArray(n * 4);
+  const ai = new Uint8ClampedArray(n * 4);
+  for (let i = 0; i < n; i += 1) {
+    base[i * 4] = 100;
+    base[i * 4 + 1] = 110;
+    base[i * 4 + 2] = 120;
+    base[i * 4 + 3] = 255;
+    ai[i * 4] = 200;
+    ai[i * 4 + 1] = 10;
+    ai[i * 4 + 2] = 30;
+    ai[i * 4 + 3] = 255;
+  }
+  let threw = false;
+  try {
+    compositeAiTexture(base, new Uint8ClampedArray(4), water, w, h, 0.5);
+  } catch (e) {
+    threw = e instanceof AiError;
+  }
+  assert(threw, "ит.23: несовпадение размеров — AiError");
+  const s0 = compositeAiTexture(base, ai, water, w, h, 0);
+  let sameAsBase = true;
+  for (let i = 0; i < n * 4; i += 1) if (s0.rgba[i] !== base[i]) sameAsBase = false;
+  assert(sameAsBase && s0.stats.blendedPixels === 0, "ит.23: strength=0 — final == base побайтово");
+  const s05 = compositeAiTexture(base, ai, water, w, h, 0.5);
+  const prot = protectedMask(water, w, h);
+  for (let i = 0; i < n; i += 1) {
+    const o = i * 4;
+    if (prot[i] === 1) {
+      assert(s05.rgba[o] === base[o] && s05.rgba[o + 1] === base[o + 1] && s05.rgba[o + 2] === base[o + 2], "ит.23: вода и берег побайтово из базы");
+    } else {
+      assert(
+        s05.rgba[o] === Math.round((base[o] + ai[o]) / 2) && s05.rgba[o] !== base[o],
+        "ит.23: суша смешана силой 0.5",
+      );
+    }
+  }
+  assert(s05.stats.maskedPixels + s05.stats.blendedPixels === n, "ит.23: статистика покрывает все пиксели");
+}
+// 73.6 drawDeterministicOverlays идемпотентен (повторное нанесение = однократному)
+{
+  const terrain = generateDem(demSpec(64), "seed-overlays");
+  const rendered = renderBaseMap(defaultMapSpec(), terrain, null, undefined);
+  const once = new Uint8ClampedArray(rendered.baseRgba);
+  const again = new Uint8ClampedArray(rendered.baseRgba);
+  const opts = {
+    width: terrain.width,
+    height: terrain.height,
+    cellSizeKm: terrain.cellSizeKm,
+    contours: rendered.contours,
+    riverMask: null,
+    contourIntervalM: rendered.stats.contourIntervalM,
+    indexContourEvery: defaultMapSpec().style.indexContourEvery,
+    showScaleBar: true,
+    showNorthArrow: true,
+    style: MODERN_TOPOGRAPHIC_STYLE,
+  };
+  drawDeterministicOverlays(again, opts);
+  let same = true;
+  for (let i = 0; i < once.length; i += 1) if (once[i] !== again[i]) same = false;
+  assert(same, "ит.23: повторное нанесение слоёв идемпотентно");
+}
+// 73.7 Отказ провайдера: final = base, задание завершается с предупреждением
+{
+  const failing: AIProvider = {
+    capabilities: () => ({
+      imageToImage: true,
+      controlImages: true,
+      styleReference: true,
+      seedSupport: true,
+      negativePrompt: true,
+      minSize: 16,
+      maxSize: 8192,
+    }),
+    validate: () => undefined,
+    generate: () => Promise.reject(new Error("сервер не отвечает")),
+  };
+  const spec = defaultMapSpec();
+  spec.ai.enabled = true;
+  spec.ai.provider = "local";
+  const small = { ...spec, output: { ...spec.output, internalGridMax: 256 } };
+  const job = createJob("pg-test-ai-fail", small, "seed-ai-fail", "2026-12-24T00:00:00.000Z");
+  const hashRgba = (rgba: Uint8ClampedArray): string => {
+    let hh = 0;
+    for (let i = 0; i < rgba.length; i += 1) hh = (hh * 31 + rgba[i]) >>> 0;
+    return hh.toString(36);
+  };
+  const res = await runPipeline(job, {
+    onUpdate: () => undefined,
+    shouldAbort: () => false,
+    sleep: () => Promise.resolve(),
+    now: () => "2026-12-24T00:00:01.000Z",
+    encodePng: (rgba, w, h) => `data:image/png;fake,${w}x${h}:${hashRgba(rgba)}`,
+    aiProvider: failing,
+  });
+  assert(res.version.progress.status === "succeeded_with_warnings", "ит.23: отказ AI — задание не падает");
+  assert(res.version.warnings.some((w) => w.includes("AI не применён") && w.includes("сервер не отвечает")), "ит.23: предупреждение об отказе AI");
+  const baseArt = res.version.artifacts.find((a) => a.name === "base_map.png");
+  const finalArt = res.version.artifacts.find((a) => a.name === "final_map.png");
+  assert(res.contents[baseArt!.id] === res.contents[finalArt!.id], "ит.23: отказ AI — final == base побайтово");
+  const cs = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "composite_stats.json")!.id]) as { applied: boolean };
+  assert(cs.applied === false, "ит.23: композитинг честно сообщает applied=false");
+}
+// 73.8 Полный прогон с AI (mock): артефакты, final ≠ base, блок ai
+{
+  const spec = defaultMapSpec();
+  spec.ai.enabled = true;
+  const res = await runMock(spec, "seed-ai-mock-full");
+  for (const name of ["prompt.txt", "ai_texture.png", "ai_result.json", "composite_stats.json"]) {
+    const art = res.version.artifacts.find((a) => a.name === name);
+    assert(art !== undefined, `ит.23: артефакт ${name} создан`);
+  }
+  const promptArt = res.version.artifacts.find((a) => a.name === "prompt.txt")!;
+  const promptBody = res.contents[promptArt.id];
+  assert(promptBody.includes("no text") && promptBody.includes("Preserve"), "ит.23: prompt.txt — текст промпта");
+  const texArt = res.version.artifacts.find((a) => a.name === "ai_texture.png")!;
+  assert(res.contents[texArt.id] !== PLACEHOLDER_PNG_DATAURL, "ит.23: ai_texture.png не placeholder");
+  const aiRes = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "ai_result.json")!.id]) as { provider: string };
+  assert(aiRes.provider === "mock", "ит.23: ai_result.json — провайдер mock");
+  const cs = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "composite_stats.json")!.id]) as {
+    applied: boolean;
+    blendedPixels: number;
+  };
+  assert(cs.applied === true && cs.blendedPixels > 0, "ит.23: композитинг применён");
+  const finalStats = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "stats.json")!.id]) as {
+    ai: { applied: boolean; provider: string } | null;
+    stages: { ai_stylization: string; compositing: string };
+  };
+  assert(
+    finalStats.ai !== null && finalStats.ai.applied === true && finalStats.ai.provider === "mock",
+    "ит.23: итоговый stats.json содержит блок ai",
+  );
+  assert(
+    finalStats.stages.ai_stylization === AI_ALGO_VERSION && finalStats.stages.compositing === AI_ALGO_VERSION,
+    "ит.23: версии этапов AI зафиксированы",
+  );
+}
+// 73.9 AI выключен: final == base, блок ai = null
+{
+  const res = await runMock(defaultMapSpec(), "seed-ai-off-full");
+  const cs = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "composite_stats.json")!.id]) as { applied: boolean };
+  assert(cs.applied === false, "ит.23: AI выключен — композитинг не применялся");
+  const finalStats = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "stats.json")!.id]) as { ai: unknown };
+  assert(finalStats.ai === null, "ит.23: AI выключен — блок ai отсутствует");
+  const baseArt = res.version.artifacts.find((a) => a.name === "base_map.png");
+  const finalArt = res.version.artifacts.find((a) => a.name === "final_map.png");
+  assert(res.contents[baseArt!.id] === res.contents[finalArt!.id], "ит.23: AI выключен — final == base");
 }
 
 console.log(`\nВсе ${passed} проверок пройдены`);
