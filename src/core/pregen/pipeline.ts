@@ -30,7 +30,9 @@ import { advance, cancelJob, failJob, finishJob, warn, withArtifact } from "./jo
 import { validateMapSpec } from "./validate";
 import { demToRgba } from "./demPreview";
 import { demGridSize, generateDem } from "./terrain";
-import type { DemStats } from "./terrain";
+import type { DemResult, DemStats } from "./terrain";
+import { riversOverlayRgba, riversToGeoJson, runHydrology } from "./hydrology";
+import type { HydrologyStats } from "./hydrology";
 import {
   buildSketchMasks,
   classifyRgba,
@@ -107,7 +109,6 @@ const STAGES: StageDef[] = [
 ];
 
 const STUB_WARNING: Record<string, string> = {
-  hydrology: "Этап «Гидрография» — заглушка (реки из стока — итерация 21)",
   rendering: "Этап «Рендер» — заглушка (отмывка/горизонтали — итерация 22)",
   ai_stylization: "Этап «AI-стилизация» — mock-провайдер, не реализован (итерация 23)",
   compositing: "Этап «Компоновка» — заглушка (итерация 23)",
@@ -156,6 +157,8 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
   let current = job;
   const contents: Record<string, string> = {};
   let terrainStats: DemStats | null = null;
+  let terrainResult: DemResult | null = null;
+  let hydrologyStats: HydrologyStats | null = null;
   const update = (next: GenerationVersion): void => {
     current = next;
     hooks.onUpdate(current);
@@ -219,6 +222,7 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
       }
     }
     const result = generateDem(current.spec, current.seed, sketchMasks);
+    terrainResult = result;
     terrainStats = result.stats;
     const rgba = demToRgba(
       result.dem,
@@ -236,7 +240,54 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
     }
     addArtifact("terrain_stats.json", "json", JSON.stringify(result.stats, null, 2));
     const bytes = new Uint8Array(result.dem.buffer, result.dem.byteOffset, result.dem.byteLength);
-    addArtifact("dem.f32", "placeholder", bytesToBase64(bytes), "сырые высоты Float32 LE; GeoTIFF — итерация 24 (экспорт)");
+    addArtifact("dem.f32", "placeholder", bytesToBase64(bytes), "сырые высоты Float32 LE до гидрокоррекции; GeoTIFF — итерация 24 (экспорт)");
+  };
+
+  /** Настоящий этап гидрографии (итерация 21): реки из стока. */
+  const runHydrologyStage = (): void => {
+    if (!terrainResult || !terrainStats) {
+      update(warn(current, "Гидрография пропущена: DEM этапа рельефа недоступен"));
+      return;
+    }
+    const hydro = runHydrology(
+      terrainResult,
+      current.spec.water,
+      terrainStats.seaLevelM,
+      terrainStats.maxElevationM,
+    );
+    hydrologyStats = hydro.stats;
+    // Диагностика нефизичных ситуаций — не скрываем (ТЗ §9, п.8).
+    if (hydro.stats.cyclesDetected > 0) {
+      update(warn(current, `Гидрография: обнаружены циклы стока (${hydro.stats.cyclesDetected}) — дефект алгоритма`));
+    }
+    if (hydro.stats.uphillFlowDetected > 0) {
+      update(warn(current, `Гидрография: сток вверх по высоте (${hydro.stats.uphillFlowDetected} ячеек)`));
+    }
+    if (hydro.stats.endorheicEnds > 0) {
+      update(
+        warn(
+          current,
+          `Гидрография: бессточных окончаний рек: ${hydro.stats.endorheicEnds} (допустимы как явные окончания стока)`,
+        ),
+      );
+    }
+    const baseRgba = demToRgba(
+      hydro.dem,
+      terrainResult.waterMask,
+      terrainResult.width,
+      terrainResult.height,
+      terrainStats.seaLevelM,
+      terrainStats.maxElevationM,
+    );
+    const overlay = riversOverlayRgba(baseRgba, hydro.riverMask, terrainResult.width, terrainResult.height);
+    if (hooks.encodePng) {
+      addArtifact("rivers_preview.png", "png", hooks.encodePng(overlay, terrainResult.width, terrainResult.height));
+    } else {
+      update(warn(current, "Кодировщик PNG не подключён: rivers_preview.png — placeholder"));
+      addArtifact("rivers_preview.png", "png", PLACEHOLDER_PNG_DATAURL, STUB_NOTE);
+    }
+    addArtifact("hydrology_stats.json", "json", JSON.stringify(hydro.stats, null, 2));
+    addArtifact("rivers.geojson", "json", riversToGeoJson(hydro.polylines, terrainResult.cellSizeKm));
   };
 
   try {
@@ -261,11 +312,15 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
         await runTerrainStage();
         continue;
       }
+      if (def.stage === "hydrology") {
+        runHydrologyStage();
+        continue;
+      }
       for (const a of def.artifacts) {
         if (a.name === "request.json") {
           addArtifact(a.name, a.kind, buildRequestJson(current.spec, current.seed));
         } else if (a.name === "stats.json") {
-          addArtifact(a.name, a.kind, buildStatsJson(current, terrainStats));
+          addArtifact(a.name, a.kind, buildStatsJson(current, terrainStats, hydrologyStats));
         } else if (a.name === "provenance.json") {
           addArtifact(a.name, a.kind, buildProvenanceJson(current));
         } else {

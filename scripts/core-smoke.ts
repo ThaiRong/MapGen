@@ -109,6 +109,18 @@ import { tryValidatePregen } from "../src/core/pregen/persist";
 import { aspectMismatch, defaultMapSpec, tryValidateMapSpec, validateMapSpec } from "../src/core/pregen/validate";
 import { assertDemFinite, demGridSize, generateDem, TERRAIN_ALGO_VERSION } from "../src/core/pregen/terrain";
 import {
+  carveChannels,
+  extractRivers,
+  flowAccumulation,
+  flowDirectionsD8,
+  HYDROLOGY_ALGO_VERSION,
+  priorityFillDepressions,
+  riverThresholdKm2,
+  riversToGeoJson,
+  runHydrology,
+} from "../src/core/pregen/hydrology";
+import type { DemResult } from "../src/core/pregen/terrain";
+import {
   buildSketchMasks,
   classifyRgba,
   resizeMaskNearest,
@@ -3500,6 +3512,149 @@ const testSketchMasks = (spec: ReturnType<typeof defaultMapSpec>) => {
   assert(broken !== undefined && broken.sketch === undefined, "ит.19: битая схема отброшена, проект не уронен");
   const legacy19 = tryValidatePregen({ spec: defaultMapSpec(), versions: [] });
   assert(legacy19 !== undefined && legacy19.sketch === undefined, "ит.19: отсутствие схемы — undefined (миграция)");
+}
+
+/* ---------- Итерация 21: гидрография ---------- */
+
+/** Минимальный DemResult из ручного DEM (для hand-crafted тестов). */
+const manualTerrain = (dem: number[], width: number, height: number, waterIdx: number[] = []): DemResult => {
+  const waterMask = new Uint8Array(width * height);
+  for (const i of waterIdx) waterMask[i] = 1;
+  return {
+    dem: new Float32Array(dem),
+    waterMask,
+    width,
+    height,
+    cellSizeKm: 1,
+    stats: {} as DemResult["stats"], // runHydrology читает только dem/mask/сетку
+  };
+};
+const WATER_DEFAULT = { landWaterRatio: 0.3, lakeShare: 0, riverDensity: 0.5, carveChannels: false, allowAllWater: false };
+
+// 71.1 Один склон: сток строго вниз, накопление растёт к низу
+{
+  const w = 8;
+  const h = 8;
+  const dem: number[] = [];
+  for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) dem.push((w - 1 - x) * 10);
+  const waterIdx = Array.from({ length: h }, (_, y) => y * w + (w - 1));
+  const t = manualTerrain(dem, w, h, waterIdx);
+  const { filled } = priorityFillDepressions(t.dem, t.waterMask, w, h);
+  const dirs = flowDirectionsD8(filled, w, h);
+  // Ячейка в середине склона стекает направо (к воде).
+  assert(dirs[3 * w + 3] === 3 * w + 4, "ит.21: на склоне сток вниз по высоте");
+  const accum = flowAccumulation(dirs, filled, w, h, 1);
+  assert(accum[3 * w + 1] < accum[3 * w + 5], "ит.21: накопление растёт к низу склона");
+  const hydro = runHydrology(t, WATER_DEFAULT, 0, 100);
+  assert(hydro.stats.cyclesDetected === 0 && hydro.stats.uphillFlowDetected === 0, "ит.21: на склоне нет циклов и стока вверх");
+}
+// 71.2 V-образная долина: река идёт по дну долины
+{
+  const w = 9;
+  const h = 9;
+  const dem: number[] = [];
+  for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) dem.push(Math.abs(x - 4) * 10 + (h - 1 - y) * 0.5);
+  const waterIdx = Array.from({ length: w }, (_, x) => (h - 1) * w + x);
+  const t = manualTerrain(dem, w, h, waterIdx);
+  const { filled } = priorityFillDepressions(t.dem, t.waterMask, w, h);
+  const dirs = flowDirectionsD8(filled, w, h);
+  const accum = flowAccumulation(dirs, filled, w, h, 1);
+  const rivers = extractRivers(accum, dirs, t.waterMask, w, h, 5, 1);
+  assert(rivers.riverCells > 0, "ит.21: реки в долине есть");
+  for (let i = 0; i < w * h; i += 1) {
+    if (rivers.riverMask[i] === 1) {
+      assert(i % w === 4, "ит.21: река идёт по дну долины (колонка x=4)");
+    }
+  }
+  assert(rivers.cyclesDetected === 0, "ит.21: в долине нет циклов");
+}
+// 71.3 Чаша: priority-flood заполняет депрессию до уровня края
+{
+  const w = 7;
+  const h = 7;
+  const dem: number[] = [];
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const isRim = x === 0 || y === 0 || x === w - 1 || y === h - 1;
+      dem.push(isRim ? 100 : x === 3 && y === 3 ? 10 : 50);
+    }
+  }
+  const t = manualTerrain(dem, w, h);
+  const { filled, filledCells } = priorityFillDepressions(t.dem, t.waterMask, w, h);
+  assert(filled[3 * w + 3] === 100, "ит.21: дно чаши поднято до уровня края");
+  assert(filledCells === 25, `ит.21: заполнены внутренние ячейки чаши (25, фактически ${filledCells})`);
+}
+// 71.4 riverDensity=0 — рек нет (честно); рост density густит сеть
+{
+  const spec = demSpec(128);
+  const terrain = generateDem(spec, "seed-hydro-density");
+  const none = runHydrology(terrain, { ...WATER_DEFAULT, riverDensity: 0 }, spec.elevation.seaLevelM, spec.elevation.maxElevationM);
+  assert(none.stats.riverCells === 0 && none.stats.riversTotal === 0, "ит.21: riverDensity=0 — рек нет");
+  const dense = runHydrology(terrain, { ...WATER_DEFAULT, riverDensity: 1 }, spec.elevation.seaLevelM, spec.elevation.maxElevationM);
+  const sparse = runHydrology(terrain, { ...WATER_DEFAULT, riverDensity: 0.5 }, spec.elevation.seaLevelM, spec.elevation.maxElevationM);
+  assert(dense.stats.riverCells >= sparse.stats.riverCells, "ит.21: рост density густит сеть");
+  assert(dense.stats.riverCells > 0, "ит.21: при density=1 реки есть");
+  assert(dense.stats.algoVersion === HYDROLOGY_ALGO_VERSION, "ит.21: версия алгоритма в stats");
+}
+// 71.5 Детерминизм речной сети
+{
+  const spec = demSpec(128);
+  const terrain = generateDem(spec, "seed-hydro-det");
+  const a = runHydrology(terrain, WATER_DEFAULT, spec.elevation.seaLevelM, spec.elevation.maxElevationM);
+  const b = runHydrology(terrain, WATER_DEFAULT, spec.elevation.seaLevelM, spec.elevation.maxElevationM);
+  let same = a.riverMask.length === b.riverMask.length;
+  for (let i = 0; i < a.riverMask.length; i += 1) if (a.riverMask[i] !== b.riverMask[i]) same = false;
+  assert(same && JSON.stringify(a.polylines) === JSON.stringify(b.polylines), "ит.21: речная сеть воспроизводима");
+}
+// 71.6 carve: вода не тронута, максимум суши сохранён
+{
+  const spec = demSpec(128);
+  const terrain = generateDem(spec, "seed-carve");
+  const hydro = runHydrology(terrain, { ...WATER_DEFAULT, riverDensity: 0.8, carveChannels: true }, spec.elevation.seaLevelM, spec.elevation.maxElevationM);
+  assert(hydro.stats.carved === true && hydro.stats.riverCells > 0, "ит.21: карвинг применён");
+  for (let i = 0; i < hydro.dem.length; i += 1) {
+    if (terrain.waterMask[i] === 1) {
+      assert(hydro.dem[i] === spec.elevation.seaLevelM, "ит.21: карвинг не трогает воду");
+    }
+  }
+  let landMax = -Infinity;
+  for (let i = 0; i < hydro.dem.length; i += 1) {
+    if (terrain.waterMask[i] === 0 && hydro.dem[i] > landMax) landMax = hydro.dem[i];
+  }
+  const err = Math.abs(landMax - spec.elevation.maxElevationM) / Math.max(1, spec.elevation.maxElevationM - spec.elevation.seaLevelM);
+  assert(err <= 0.005, `ит.21: после карвинга максимум суши ≈ maxElevationM (отклонение ${(err * 100).toFixed(3)}%)`);
+  // Прямой тест carveChannels на ручном DEM
+  const dem = [50, 60, 70, 80];
+  const water = new Uint8Array([0, 0, 0, 0]);
+  const river = new Uint8Array([0, 1, 0, 0]);
+  const carved = carveChannels(new Float32Array(dem), water, river, 2, 2, 0, 80);
+  assert(carved.dem[1] < 60 && carved.dem[3] >= 60, "ит.21: русло прорезано, неречные не ниже");
+}
+// 71.7 riversToGeoJson: валидный GeoJSON в километрах
+{
+  const gj = JSON.parse(riversToGeoJson([[{ x: 0, y: 0 }, { x: 2, y: 1 }]], 2)) as {
+    type: string;
+    features: { geometry: { type: string; coordinates: number[][] } }[];
+  };
+  assert(gj.type === "FeatureCollection" && gj.features.length === 1, "ит.21: geojson — FeatureCollection");
+  assert(gj.features[0].geometry.type === "LineString", "ит.21: геометрия LineString");
+  assert(gj.features[0].geometry.coordinates[0][0] === 1 && gj.features[0].geometry.coordinates[1][0] === 5, "ит.21: координаты в км");
+}
+// 71.8 Полный прогон пайплайна: гидрография реальная
+{
+  const res = await runMock(defaultMapSpec(), "seed-hydro-pipe");
+  const riversPrev = res.version.artifacts.find((a) => a.name === "rivers_preview.png");
+  assert(riversPrev !== undefined && res.contents[riversPrev!.id].startsWith("data:image/png"), "ит.21: rivers_preview.png создан");
+  assert(res.contents[riversPrev!.id] !== PLACEHOLDER_PNG_DATAURL, "ит.21: rivers_preview.png не placeholder");
+  const hsArt = res.version.artifacts.find((a) => a.name === "hydrology_stats.json");
+  const hs = JSON.parse(res.contents[hsArt!.id]) as { riversTotal: number; thresholdKm2: number; cyclesDetected: number };
+  assert(typeof hs.riversTotal === "number" && hs.thresholdKm2 > 0 && hs.cyclesDetected === 0, "ит.21: hydrology_stats численный, циклов нет");
+  const gjArt = res.version.artifacts.find((a) => a.name === "rivers.geojson");
+  const gj = JSON.parse(res.contents[gjArt!.id]) as { type: string };
+  assert(gj.type === "FeatureCollection", "ит.21: rivers.geojson валидный");
+  const finalStats = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "stats.json")!.id]) as { hydrology: { riversTotal: number } | null };
+  assert(finalStats.hydrology !== null, "ит.21: итоговый stats.json содержит блок hydrology");
+  assert(!res.version.warnings.some((w) => w.includes("Гидрография» — заглушка")), "ит.21: предупреждение-заглушка гидрографии убрано");
 }
 
 console.log(`\nВсе ${passed} проверок пройдены`);

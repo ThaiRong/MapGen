@@ -13,6 +13,7 @@ import { createCustomBiome, defaultBiomes } from "../core/pregen/biomesData";
 import { isTerminalStatus } from "../core/pregen/persist";
 import type { GenerationVersion, MapSpec } from "../core/pregen/types";
 import type { DemStats } from "../core/pregen/terrain";
+import type { HydrologyStats } from "../core/pregen/hydrology";
 import { useAppStore } from "../state/store";
 import SketchEditor from "./SketchEditor";
 
@@ -139,6 +140,19 @@ function readTerrainStats(v: GenerationVersion, contents: Record<string, string>
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as DemStats;
+    return typeof parsed === "object" && parsed !== null ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Читает hydrology_stats.json версии (мягко, итерация 21). */
+function readHydrologyStats(v: GenerationVersion, contents: Record<string, string>): HydrologyStats | null {
+  const art = v.artifacts.find((a) => a.name === "hydrology_stats.json");
+  const raw = art ? contents[art.id] : undefined;
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as HydrologyStats;
     return typeof parsed === "object" && parsed !== null ? parsed : null;
   } catch {
     return null;
@@ -510,6 +524,10 @@ function VersionsBlock({
         const previewUrl = previewArt ? contents[previewArt.id] : undefined;
         const isRealPreview = typeof previewUrl === "string" && previewUrl.startsWith("data:image");
         const stats = readTerrainStats(v, contents);
+        const riversArt = v.artifacts.find((a) => a.name === "rivers_preview.png");
+        const riversUrl = riversArt ? contents[riversArt.id] : undefined;
+        const isRealRivers = typeof riversUrl === "string" && riversUrl.startsWith("data:image");
+        const hydro = readHydrologyStats(v, contents);
         return (
           <div key={v.id} className="field" style={{ borderTop: "1px solid var(--border, #444)", paddingTop: 4 }}>
             <div>
@@ -534,6 +552,26 @@ function VersionsBlock({
                     <>
                       {" · "}макс. высота: {stats.landMax !== null ? `${Math.round(stats.landMax)} м` : "—"}
                       {" · "}доля воды: {(stats.waterShare * 100).toFixed(1)}%
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+            {isRealRivers && (
+              <div style={{ marginTop: 4 }}>
+                <img
+                  src={riversUrl}
+                  alt={`Реки «${v.spec.name}»`}
+                  style={{ maxWidth: "100%", border: "1px solid var(--border, #444)", borderRadius: 3, display: "block" }}
+                />
+                <div className="hint">
+                  Реки (технический предпросмотр)
+                  {hydro && (
+                    <>
+                      {" · "}рек: {hydro.riversTotal}
+                      {" · "}длина: {hydro.totalLengthKm.toFixed(1)} км
+                      {" · "}порог стока: {hydro.thresholdKm2.toFixed(2)} км²
+                      {hydro.carved && <> · русла прорезаны</>}
                     </>
                   )}
                 </div>
