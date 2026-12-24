@@ -15,6 +15,7 @@
 import type { ArtifactMeta, GenerationVersion, MapSpec } from "./types";
 import type { DemStats } from "./terrain";
 import type { HydrologyStats } from "./hydrology";
+import type { RenderResult } from "./renderer";
 
 /** Строгий шаблон имени артефакта: только безопасные символы. */
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
@@ -62,7 +63,7 @@ export const PLACEHOLDER_PNG_DATAURL =
 export const STUB_NOTE = "заглушка: этап не реализован (итерация 18)";
 
 /** Версии приложения и этапов — для воспроизводимости (ТЗ §18). */
-export const PREGEN_VERSION = { app: "mapgen", pregenPipeline: "21.1" } as const;
+export const PREGEN_VERSION = { app: "mapgen", pregenPipeline: "22.1" } as const;
 
 /**
  * request.json: спека запуска. Белый список — сама MapSpec: в ней нет
@@ -104,12 +105,13 @@ export function buildStatsJson(
   version: GenerationVersion,
   terrain?: DemStats | null,
   hydrology?: HydrologyStats | null,
+  render?: RenderResult["stats"] | null,
 ): string {
   return JSON.stringify(
     {
       generator: PREGEN_VERSION,
       seed: version.seed,
-      stages: { terrain: "20.1", hydrology: "21.1", rendering: "mock", compositing: "mock" },
+      stages: { terrain: "20.1", hydrology: "21.1", rendering: "22.1", compositing: "mock" },
       terrain: terrain
         ? {
             landMax: terrain.landMax,
@@ -132,9 +134,20 @@ export function buildStatsJson(
             carved: hydrology.carved,
           }
         : null,
+      render: render
+        ? {
+            contourIntervalM: render.contourIntervalM,
+            autoInterval: render.autoInterval,
+            levelsTotal: render.levelsTotal,
+            segmentsTotal: render.segmentsTotal,
+            labelsTotal: render.labelsTotal,
+            scaleBarKm: render.scaleBarKm,
+            layers: render.layers,
+          }
+        : null,
       artifactsTotal: version.artifacts.length,
       warningsTotal: version.warnings.length,
-      note: "численные этапы рендера/компоновки не реализованы (итерация 22)",
+      note: "численный этап компоновки не реализован (итерация 23)",
     },
     null,
     2,

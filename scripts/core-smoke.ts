@@ -121,6 +121,17 @@ import {
 } from "../src/core/pregen/hydrology";
 import type { DemResult } from "../src/core/pregen/terrain";
 import {
+  autoContourInterval,
+  coverMask,
+  drawText,
+  extractContours,
+  hillshade,
+  MODERN_TOPOGRAPHIC_STYLE,
+  niceScaleBarKm,
+  RENDER_ALGO_VERSION,
+  renderBaseMap,
+} from "../src/core/pregen/renderer";
+import {
   buildSketchMasks,
   classifyRgba,
   resizeMaskNearest,
@@ -3057,7 +3068,11 @@ assert(
     res18.version.artifacts.every((a) => Object.keys(res18.contents).includes(a.id)),
     "ит.18: содержимое каждого артефакта записано",
   );
-  assert(res18.version.warnings.length >= 3, "ит.18/20: предупреждения заглушек (гидрография, рендер, компоновка) накапливаются");
+  assert(
+    res18.version.warnings.some((w) => w.includes("Компоновка")) &&
+      res18.version.warnings.every((w) => w.includes("Компоновка") || w.includes("Гидрография:")),
+    "ит.18/22: из заглушек осталась только «Компоновка» (итерация 23)",
+  );
   assert(res18.version.finishedAt === "2026-12-21T00:00:01.000Z", "ит.18: время завершения инъектируется");
 }
 // request/provenance без секретов, путей и URL
@@ -3655,6 +3670,173 @@ const WATER_DEFAULT = { landWaterRatio: 0.3, lakeShare: 0, riverDensity: 0.5, ca
   const finalStats = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "stats.json")!.id]) as { hydrology: { riversTotal: number } | null };
   assert(finalStats.hydrology !== null, "ит.21: итоговый stats.json содержит блок hydrology");
   assert(!res.version.warnings.some((w) => w.includes("Гидрография» — заглушка")), "ит.21: предупреждение-заглушка гидрографии убрано");
+}
+
+/* ---------- Итерация 22: картографический рендер ---------- */
+
+// 72.1 hillshade: плоская поверхность = cos(зенита); западный склон светлее восточного (азимут 315°)
+{
+  const w = 16;
+  const h = 16;
+  const flat = new Float32Array(w * h).fill(100);
+  const hsFlat = hillshade(flat, w, h, 0.1);
+  const zen = ((90 - MODERN_TOPOGRAPHIC_STYLE.hillshadeAltitudeDeg) * Math.PI) / 180;
+  assert(Math.abs(hsFlat[0] - Math.cos(zen)) < 1e-6, "ит.22: плоская отмывка = cos(зенита)");
+  // Склон вверх на восток: западная экспозиция → освещён при северо-западном свете.
+  const rampEast = new Float32Array(w * h);
+  const rampWest = new Float32Array(w * h);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      rampEast[y * w + x] = x * 10;
+      rampWest[y * w + x] = (w - 1 - x) * 10;
+    }
+  }
+  const hsEast = hillshade(rampEast, w, h, 0.1);
+  const hsWest = hillshade(rampWest, w, h, 0.1);
+  assert(hsEast[8 * w + 8] > hsFlat[8 * w + 8], "ит.22: склон к свету ярче плоской поверхности");
+  assert(hsEast[8 * w + 8] > hsWest[8 * w + 8], "ит.22: освещённый склон ярче теневого");
+  assert(hsWest[8 * w + 8] < hsFlat[8 * w + 8], "ит.22: теневой склон темнее плоской поверхности");
+}
+// 72.2 Авто-интервал горизонталей: ряд 1/2/5 × 10^k, 5–30 уровней
+{
+  assert(autoContourInterval(2800) === 100, "ит.22: авто-интервал для 2800 м = 100 м");
+  assert(autoContourInterval(50) === 2, "ит.22: авто-интервал для 50 м = 2 м");
+  assert(autoContourInterval(0) === 100, "ит.22: нулевой диапазон — безопасное значение");
+  for (const range of [2800, 50, 7, 30000, 123]) {
+    const levels = range / autoContourInterval(range);
+    assert(levels >= 4 && levels <= 30, `ит.22: авто-интервал даёт разумное число уровней (${range} м)`);
+  }
+}
+// 72.3 Marching squares: линейный склон, уровни, вода без горизонталей
+{
+  const w = 21;
+  const h = 21;
+  const dem = new Float32Array(w * h);
+  const water = new Uint8Array(w * h);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) dem[y * w + x] = x * 10;
+  }
+  const { segments, levels } = extractContours(dem, water, w, h, 10, 5);
+  assert(levels.length === 21 && levels[0] === 0 && levels[20] === 200, "ит.22: уровни 0..200 шагом 10");
+  assert(segments.length > 0, "ит.22: горизонтали извлечены");
+  // Вертикальные линии: каждый сегмент почти вертикален (dx = 0).
+  for (const s of segments) {
+    assert(Math.abs(s.x1 - s.x2) < 1e-9, "ит.22: на линейном склоне горизонтали вертикальны");
+  }
+  // Вода: колонка x=5 затоплена — внутри неё сегментов нет.
+  for (let y = 0; y < h; y += 1) water[y * w + 5] = 1;
+  const withWater = extractContours(dem, water, w, h, 10, 5);
+  assert(withWater.segments.length < segments.length, "ит.22: вода сокращает число сегментов");
+  for (const s of withWater.segments) {
+    const mx = (s.x1 + s.x2) / 2;
+    const my = (s.y1 + s.y2) / 2;
+    assert(!(mx > 5 && mx < 6 && my > 0 && my < h - 1), "ит.22: горизонтали не заходят в воду");
+  }
+  // Index-флаг: каждый 5-й уровень (кратен 50) — утолщённый.
+  for (const s of segments) {
+    assert(s.index === (s.elevation % 50 === 0), "ит.22: index-флаг у каждого 5-го уровня");
+  }
+}
+// 72.4 niceScaleBarKm: ряд 1/2/5
+{
+  assert(niceScaleBarKm(28) === 20, "ит.22: линейка 28 → 20 км");
+  assert(niceScaleBarKm(3) === 2, "ит.22: линейка 3 → 2 км");
+  assert(Math.abs(niceScaleBarKm(0.3) - 0.2) < 1e-9, "ит.22: линейка 0.3 → 0.2 км");
+}
+// 72.5 drawText: рисует пиксели, пробел не рисует
+{
+  const w = 40;
+  const h = 10;
+  const a = new Uint8ClampedArray(w * h * 4);
+  drawText(a, w, h, 0, 0, "0", [9, 8, 7]);
+  assert(a.some((v) => v !== 0), "ит.22: цифра рисуется");
+  const b = new Uint8ClampedArray(w * h * 4);
+  drawText(b, w, h, 0, 0, " ", [9, 8, 7]);
+  assert(b.every((v) => v === 0), "ит.22: неизвестный символ ничего не рисует");
+}
+// 72.6 renderBaseMap: детерминизм побайтово, интервалы, версия алгоритма
+{
+  const terrain = generateDem(demSpec(64), "seed-render-det");
+  const a = renderBaseMap(defaultMapSpec(), terrain, null, undefined);
+  const b = renderBaseMap(defaultMapSpec(), terrain, null, undefined);
+  let same = a.baseRgba.length === b.baseRgba.length;
+  for (let i = 0; i < a.baseRgba.length; i += 1) if (a.baseRgba[i] !== b.baseRgba[i]) same = false;
+  assert(same, "ит.22: рендер детерминирован побайтово");
+  assert(a.stats.autoInterval === false && a.stats.contourIntervalM === 100, "ит.22: фиксированный интервал по умолчанию");
+  const specAuto = defaultMapSpec();
+  specAuto.style.contourIntervalM = "auto";
+  const auto = renderBaseMap(specAuto, terrain, null, undefined);
+  const range = terrain.stats.maxElevationM - terrain.stats.seaLevelM;
+  assert(
+    auto.stats.autoInterval === true && auto.stats.contourIntervalM === autoContourInterval(Math.max(1, range)),
+    "ит.22: авто-интервал соответствует диапазону высот",
+  );
+  assert(a.stats.algoVersion === RENDER_ALGO_VERSION, "ит.22: версия алгоритма зафиксирована");
+  assert(a.stats.segmentsTotal > 0 && a.stats.levelsTotal > 0, "ит.22: горизонтали посчитаны");
+  assert(a.stats.scaleBarKm === niceScaleBarKm((terrain.width * terrain.cellSizeKm) / 5), "ит.22: линейка из stats");
+  const gj = JSON.parse(a.contoursGeoJson) as { type: string; features: { properties: { elevation: number; index: boolean } }[] };
+  assert(gj.type === "FeatureCollection" && gj.features.length === a.stats.segmentsTotal, "ит.22: geojson горизонталей согласован");
+  assert(
+    gj.features.every((f) => f.properties.index === (f.properties.elevation % (a.stats.contourIntervalM * defaultMapSpec().style.indexContourEvery) === 0)),
+    "ит.22: index в geojson соответствует уровню",
+  );
+}
+// 72.7 Флаги show*: отключение отмывки меняет картинку
+{
+  const terrain = generateDem(demSpec(64), "seed-render-flags");
+  const withShade = renderBaseMap(defaultMapSpec(), terrain, null, undefined);
+  const specNoShade = defaultMapSpec();
+  specNoShade.style.showHillshade = false;
+  const noShade = renderBaseMap(specNoShade, terrain, null, undefined);
+  let diff = false;
+  for (let i = 0; i < withShade.baseRgba.length; i += 1) {
+    if (withShade.baseRgba[i] !== noShade.baseRgba[i]) diff = true;
+  }
+  assert(diff, "ит.22: showHillshade=false меняет картинку");
+  assert(noShade.stats.layers.hillshade === false && withShade.stats.layers.hillshade === true, "ит.22: флаги слоёв в stats");
+}
+// 72.8 Пустой лес не ломает рендер; доля покрова монотонна
+{
+  const terrain = generateDem(demSpec(64), "seed-render-forest");
+  const spec0 = defaultMapSpec();
+  spec0.cover.forestShare = 0;
+  spec0.cover.dryShare = 0;
+  const r0 = renderBaseMap(spec0, terrain, null, undefined);
+  assert(r0.baseRgba.length === terrain.width * terrain.height * 4, "ит.22: нулевой покров не ломает рендер");
+  const countCover = (share: number): number => {
+    const m = coverMask("forest", terrain, undefined, share, "seed-render-forest");
+    let c = 0;
+    for (let i = 0; i < m.length; i += 1) if (m[i] > 0) c += 1;
+    return c;
+  };
+  const landCells = terrain.waterMask.reduce((acc, v) => acc + (v === 0 ? 1 : 0), 0);
+  if (landCells > 4) {
+    assert(countCover(0) < countCover(0.5), "ит.22: большая доля леса — больше ячеек покрова");
+  }
+}
+// 72.9 Полный прогон пайплайна: рендер реальный
+{
+  const res = await runMock(defaultMapSpec(), "seed-render-pipe");
+  for (const name of ["base_map.png", "final_map.png", "hillshade.png", "hypsometry.png", "forest.png", "water.png"]) {
+    const art = res.version.artifacts.find((a) => a.name === name);
+    assert(art !== undefined && res.contents[art.id].startsWith("data:image/png"), `ит.22: ${name} создан`);
+    assert(res.contents[art.id] !== PLACEHOLDER_PNG_DATAURL, `ит.22: ${name} не placeholder`);
+  }
+  const gjArt = res.version.artifacts.find((a) => a.name === "contours.geojson");
+  const gj = JSON.parse(res.contents[gjArt!.id]) as { type: string };
+  assert(gj.type === "FeatureCollection", "ит.22: contours.geojson валидный");
+  const rsArt = res.version.artifacts.find((a) => a.name === "render_stats.json");
+  const rs = JSON.parse(res.contents[rsArt!.id]) as { contourIntervalM: number; segmentsTotal: number; algoVersion: string };
+  assert(
+    rs.contourIntervalM > 0 && rs.segmentsTotal >= 0 && rs.algoVersion === RENDER_ALGO_VERSION,
+    "ит.22: render_stats.json численный",
+  );
+  const finalStats = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "stats.json")!.id]) as {
+    render: { contourIntervalM: number } | null;
+    stages: { rendering: string };
+  };
+  assert(finalStats.render !== null && finalStats.stages.rendering === RENDER_ALGO_VERSION, "ит.22: итоговый stats.json содержит блок render");
+  assert(!res.version.warnings.some((w) => w.includes("Рендер» — заглушка")), "ит.22: предупреждение-заглушка рендера убрана");
 }
 
 console.log(`\nВсе ${passed} проверок пройдены`);

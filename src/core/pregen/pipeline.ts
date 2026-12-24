@@ -32,7 +32,9 @@ import { demToRgba } from "./demPreview";
 import { demGridSize, generateDem } from "./terrain";
 import type { DemResult, DemStats } from "./terrain";
 import { riversOverlayRgba, riversToGeoJson, runHydrology } from "./hydrology";
-import type { HydrologyStats } from "./hydrology";
+import type { HydrologyResult, HydrologyStats } from "./hydrology";
+import { renderBaseMap } from "./renderer";
+import type { RenderResult } from "./renderer";
 import {
   buildSketchMasks,
   classifyRgba,
@@ -90,10 +92,7 @@ const STAGES: StageDef[] = [
   {
     stage: "rendering",
     label: "Картографический рендер",
-    artifacts: [
-      { name: "base_map.png", kind: "png" },
-      { name: "final_map.png", kind: "png" },
-    ],
+    artifacts: [],
   },
   { stage: "ai_stylization", label: "AI-стилизация", artifacts: [] },
   { stage: "compositing", label: "Компоновка слоёв", artifacts: [] },
@@ -109,7 +108,6 @@ const STAGES: StageDef[] = [
 ];
 
 const STUB_WARNING: Record<string, string> = {
-  rendering: "Этап «Рендер» — заглушка (отмывка/горизонтали — итерация 22)",
   ai_stylization: "Этап «AI-стилизация» — mock-провайдер, не реализован (итерация 23)",
   compositing: "Этап «Компоновка» — заглушка (итерация 23)",
 };
@@ -158,7 +156,11 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
   const contents: Record<string, string> = {};
   let terrainStats: DemStats | null = null;
   let terrainResult: DemResult | null = null;
+  let hydrologyResult: HydrologyResult | null = null;
   let hydrologyStats: HydrologyStats | null = null;
+  let renderStats: RenderResult["stats"] | null = null;
+  /** Маски схемы, применённые на этапе terrain (для покрова в рендере). */
+  let sketchMasksApplied: ReturnType<typeof buildSketchMasks> | undefined;
   const update = (next: GenerationVersion): void => {
     current = next;
     hooks.onUpdate(current);
@@ -200,6 +202,7 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
           grid.height,
         );
         sketchMasks = buildSketchMasks(resized, grid.width, grid.height, classification.shares.uncertain, classification.shares);
+        sketchMasksApplied = sketchMasks;
         // Диагностика классов — в разрешении источника схемы.
         const diagRgba = sketchClassesToRgba(classification.classIndex, decoded.width, decoded.height);
         if (hooks.encodePng) {
@@ -255,6 +258,7 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
       terrainStats.seaLevelM,
       terrainStats.maxElevationM,
     );
+    hydrologyResult = hydro;
     hydrologyStats = hydro.stats;
     // Диагностика нефизичных ситуаций — не скрываем (ТЗ §9, п.8).
     if (hydro.stats.cyclesDetected > 0) {
@@ -290,6 +294,34 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
     addArtifact("rivers.geojson", "json", riversToGeoJson(hydro.polylines, terrainResult.cellSizeKm));
   };
 
+  /** Настоящий этап рендера (итерация 22): слои ТЗ §11 → base/final. */
+  const runRenderingStage = (): void => {
+    if (!terrainResult || !terrainStats) {
+      update(warn(current, "Рендер пропущен: DEM этапа рельефа недоступен"));
+      return;
+    }
+    const rendered = renderBaseMap(current.spec, terrainResult, hydrologyResult, sketchMasksApplied);
+    renderStats = rendered.stats;
+    const w = terrainResult.width;
+    const h = terrainResult.height;
+    if (!hooks.encodePng) {
+      update(warn(current, "Кодировщик PNG не подключён: слои рендера — placeholder"));
+      for (const name of ["base_map.png", "final_map.png", "hillshade.png", "hypsometry.png", "forest.png", "water.png"]) {
+        addArtifact(name, "png", PLACEHOLDER_PNG_DATAURL, STUB_NOTE);
+      }
+    } else {
+      addArtifact("base_map.png", "png", hooks.encodePng(rendered.baseRgba, w, h));
+      // AI выключен (mock — итерация 23): финальная карта = базовая.
+      addArtifact("final_map.png", "png", hooks.encodePng(rendered.baseRgba, w, h), "AI не применялся: final = base (итерация 23)");
+      addArtifact("hillshade.png", "png", hooks.encodePng(rendered.hillshadeRgba, w, h));
+      addArtifact("hypsometry.png", "png", hooks.encodePng(rendered.hypsometryLayer, w, h));
+      addArtifact("forest.png", "png", hooks.encodePng(rendered.forestLayer, w, h));
+      addArtifact("water.png", "png", hooks.encodePng(rendered.waterLayer, w, h));
+    }
+    addArtifact("contours.geojson", "json", rendered.contoursGeoJson);
+    addArtifact("render_stats.json", "json", JSON.stringify(rendered.stats, null, 2));
+  };
+
   try {
     // validating: строгая проверка спеки до любой работы.
     update(advance(current, "validating", 5, "Проверка параметров"));
@@ -316,11 +348,15 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
         runHydrologyStage();
         continue;
       }
+      if (def.stage === "rendering") {
+        runRenderingStage();
+        continue;
+      }
       for (const a of def.artifacts) {
         if (a.name === "request.json") {
           addArtifact(a.name, a.kind, buildRequestJson(current.spec, current.seed));
         } else if (a.name === "stats.json") {
-          addArtifact(a.name, a.kind, buildStatsJson(current, terrainStats, hydrologyStats));
+          addArtifact(a.name, a.kind, buildStatsJson(current, terrainStats, hydrologyStats, renderStats));
         } else if (a.name === "provenance.json") {
           addArtifact(a.name, a.kind, buildProvenanceJson(current));
         } else {

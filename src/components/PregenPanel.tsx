@@ -14,6 +14,7 @@ import { isTerminalStatus } from "../core/pregen/persist";
 import type { GenerationVersion, MapSpec } from "../core/pregen/types";
 import type { DemStats } from "../core/pregen/terrain";
 import type { HydrologyStats } from "../core/pregen/hydrology";
+import type { RenderResult } from "../core/pregen/renderer";
 import { useAppStore } from "../state/store";
 import SketchEditor from "./SketchEditor";
 
@@ -153,6 +154,19 @@ function readHydrologyStats(v: GenerationVersion, contents: Record<string, strin
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as HydrologyStats;
+    return typeof parsed === "object" && parsed !== null ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Читает render_stats.json версии (мягко, итерация 22). */
+function readRenderStats(v: GenerationVersion, contents: Record<string, string>): RenderResult["stats"] | null {
+  const art = v.artifacts.find((a) => a.name === "render_stats.json");
+  const raw = art ? contents[art.id] : undefined;
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as RenderResult["stats"];
     return typeof parsed === "object" && parsed !== null ? parsed : null;
   } catch {
     return null;
@@ -528,6 +542,10 @@ function VersionsBlock({
         const riversUrl = riversArt ? contents[riversArt.id] : undefined;
         const isRealRivers = typeof riversUrl === "string" && riversUrl.startsWith("data:image");
         const hydro = readHydrologyStats(v, contents);
+        const finalArt = v.artifacts.find((a) => a.name === "final_map.png");
+        const finalUrl = finalArt ? contents[finalArt.id] : undefined;
+        const isRealFinal = typeof finalUrl === "string" && finalUrl.startsWith("data:image");
+        const render = readRenderStats(v, contents);
         return (
           <div key={v.id} className="field" style={{ borderTop: "1px solid var(--border, #444)", paddingTop: 4 }}>
             <div>
@@ -539,6 +557,27 @@ function VersionsBlock({
               {v.warnings.length > 0 ? ` · предупреждений: ${v.warnings.length}` : ""}
             </div>
             {v.error && <div className="hint" style={{ color: "var(--danger, #e06c75)" }}>{v.error}</div>}
+            {isRealFinal && (
+              <div style={{ marginTop: 4 }}>
+                <img
+                  src={finalUrl}
+                  alt={`Итоговая карта «${v.spec.name}»`}
+                  style={{ maxWidth: "100%", border: "1px solid var(--border, #444)", borderRadius: 3, display: "block" }}
+                />
+                <div className="hint">
+                  Итоговая карта
+                  {render && (
+                    <>
+                      {" · "}горизонтали: {render.contourIntervalM} м
+                      {render.autoInterval ? " (авто)" : ""}
+                      {" · "}уровней: {render.levelsTotal}
+                      {" · "}подписей: {render.labelsTotal}
+                      {" · "}линейка: {render.scaleBarKm} км
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
             {isRealPreview && (
               <div style={{ marginTop: 4 }}>
                 <img
