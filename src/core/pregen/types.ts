@@ -190,7 +190,7 @@ export interface ArtifactMeta {
   id: string;
   /** Имя файла: строгий набор символов (path traversal отклоняется). */
   name: string;
-  kind: "json" | "png" | "placeholder";
+  kind: "json" | "png" | "binary" | "placeholder";
   /** Размер содержимого, байт. */
   size: number;
   /** Честная пометка заглушки: «этап не реализован (итерация N)». */

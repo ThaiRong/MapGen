@@ -11,7 +11,7 @@ import { useState } from "react";
 import { aspectMismatch, defaultMapSpec } from "../core/pregen/validate";
 import { createCustomBiome, defaultBiomes } from "../core/pregen/biomesData";
 import { isTerminalStatus } from "../core/pregen/persist";
-import type { GenerationVersion, MapSpec } from "../core/pregen/types";
+import type { ArtifactMeta, GenerationVersion, MapSpec } from "../core/pregen/types";
 import type { DemStats } from "../core/pregen/terrain";
 import type { HydrologyStats } from "../core/pregen/hydrology";
 import type { RenderResult } from "../core/pregen/renderer";
@@ -193,6 +193,20 @@ function readAiResult(
   } catch {
     return null;
   }
+}
+
+/** Итерация 24: href скачивания артефакта по его содержимому. */
+function artifactDownloadHref(a: ArtifactMeta, body: string): string {
+  if (body.startsWith("data:")) return body;
+  if (a.kind === "binary") return `data:application/octet-stream;base64,${body}`;
+  return `data:application/octet-stream;charset=utf-8,${encodeURIComponent(body)}`;
+}
+
+/** Итерация 24: человеческий размер файла. */
+function formatSize(size: number): string {
+  if (size < 1024) return `${size} Б`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} КБ`;
+  return `${(size / (1024 * 1024)).toFixed(2)} МБ`;
 }
 
 /* ================= Секции формы ================= */
@@ -653,6 +667,27 @@ function VersionsBlock({
                 <button className="mini" onClick={() => onShowOnMap(v)}>Показать на карте</button>
               )}
             </div>
+            {isTerminalStatus(v.progress.status) && v.artifacts.length > 0 && (
+              <details style={{ marginTop: 4 }}>
+                <summary className="hint" style={{ cursor: "pointer" }}>Экспорт ({v.artifacts.length} файлов)</summary>
+                <div style={{ marginTop: 2 }}>
+                  {v.artifacts.map((a) => {
+                    const body = contents[a.id];
+                    if (typeof body !== "string") return null;
+                    const safeVersion = v.spec.name.replace(/[\\/:*?"<>|]/g, "_");
+                    return (
+                      <div key={a.id} className="hint" style={{ display: "flex", gap: 6, alignItems: "baseline" }}>
+                        <a href={artifactDownloadHref(a, body)} download={`${safeVersion}_${a.name}`} style={{ color: "inherit" }}>
+                          {a.name}
+                        </a>
+                        <span>{formatSize(a.size)}</span>
+                        {a.note ? <span title={a.note}>· ⓘ</span> : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </details>
+            )}
           </div>
         );
       })}

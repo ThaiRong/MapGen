@@ -33,6 +33,7 @@ import { demGridSize, generateDem } from "./terrain";
 import type { DemResult, DemStats } from "./terrain";
 import { riversOverlayRgba, riversToGeoJson, runHydrology } from "./hydrology";
 import type { HydrologyResult, HydrologyStats } from "./hydrology";
+import { writeGeotiffFloat32 } from "./geotiff";
 import { renderBaseMap, drawDeterministicOverlays, MODERN_TOPOGRAPHIC_STYLE } from "./renderer";
 import type { RenderResult } from "./renderer";
 import {
@@ -190,7 +191,7 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
   const abortIfNeeded = (): void => {
     if (hooks.shouldAbort()) throw new PipelineCancelled();
   };
-  const addArtifact = (name: string, kind: "json" | "png" | "placeholder", body: string, note?: string): void => {
+  const addArtifact = (name: string, kind: "json" | "png" | "binary" | "placeholder", body: string, note?: string): void => {
     const artifact = makeArtifact(current.id, name, kind, body, note);
     contents[artifact.id] = artifact.contents;
     update(withArtifact(current, artifact.meta));
@@ -264,8 +265,6 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
       addArtifact("dem_preview.png", "png", PLACEHOLDER_PNG_DATAURL, STUB_NOTE);
     }
     addArtifact("terrain_stats.json", "json", JSON.stringify(result.stats, null, 2));
-    const bytes = new Uint8Array(result.dem.buffer, result.dem.byteOffset, result.dem.byteLength);
-    addArtifact("dem.f32", "placeholder", bytesToBase64(bytes), "сырые высоты Float32 LE до гидрокоррекции; GeoTIFF — итерация 24 (экспорт)");
   };
 
   /** Настоящий этап гидрографии (итерация 21): реки из стока. */
@@ -314,6 +313,11 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
     }
     addArtifact("hydrology_stats.json", "json", JSON.stringify(hydro.stats, null, 2));
     addArtifact("rivers.geojson", "json", riversToGeoJson(hydro.polylines, terrainResult.cellSizeKm));
+    // Итерация 24: dem.tif — ФИНАЛЬНАЯ float32 DEM после гидрокоррекции
+    // (ТЗ: «dem.tif — финальная float32 DEM»). Локальная метрическая
+    // сетка, не WGS84 — задокументировано в geotiff.ts.
+    const tiff = writeGeotiffFloat32(hydro.dem, terrainResult.width, terrainResult.height, terrainResult.cellSizeKm);
+    addArtifact("dem.tif", "binary", bytesToBase64(tiff), "финальная float32 DEM после гидрокоррекции; локальная метрическая сетка, не WGS84");
   };
 
   /** Настоящий этап рендера (итерация 22): слои ТЗ §11 → base и слои. */
@@ -451,6 +455,16 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
           current.spec.ai.strength,
         );
         // Повторно поверх AI-текстуры: горизонтали, подписи, реки, рамка.
+        let hasForest = current.spec.style.showForest;
+        if (hasForest) {
+          hasForest = false;
+          for (let i = 3; i < renderResult.forestLayer.length; i += 4) {
+            if (renderResult.forestLayer[i] > 0) {
+              hasForest = true;
+              break;
+            }
+          }
+        }
         const overlays = drawDeterministicOverlays(composite.rgba, {
           width: w,
           height: h,
@@ -461,6 +475,8 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
           indexContourEvery: current.spec.style.indexContourEvery,
           showScaleBar: current.spec.style.showScaleBar,
           showNorthArrow: current.spec.style.showNorthArrow,
+          showLegend: current.spec.style.showLegend,
+          hasForest,
           style: MODERN_TOPOGRAPHIC_STYLE,
         });
         if (hooks.encodePng) {

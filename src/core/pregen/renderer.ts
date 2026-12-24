@@ -373,6 +373,19 @@ const FONT: Record<string, string[]> = {
   N: ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
   k: ["00000", "10010", "10100", "11000", "10100", "10010", "10001"],
   m: ["00000", "00000", "11010", "10101", "10101", "10101", "10101"],
+  // Итерация 24: буквы растровой легенды (WATER, FOREST, RIVERS, CONTOURS).
+  A: ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
+  C: ["01110", "10001", "10000", "10000", "10000", "10001", "01110"],
+  E: ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
+  F: ["11111", "10000", "10000", "11110", "10000", "10000", "10000"],
+  I: ["01110", "00100", "00100", "00100", "00100", "00100", "01110"],
+  O: ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
+  R: ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
+  S: ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
+  T: ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
+  U: ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
+  V: ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
+  W: ["10001", "10001", "10001", "10101", "10101", "11011", "10001"],
 };
 
 /** Рисует текст встроенным шрифтом (детерминированно, без ОС). */
@@ -491,6 +504,47 @@ function drawFrame(rgba: Uint8ClampedArray, width: number, height: number, style
   drawRect(rgba, width, height, width - wpx, 0, wpx, height, style.frameColor);
 }
 
+/**
+ * Растровая легенда (итерация 24, ТЗ §20.7): плашка в правом нижнем
+ * углу (линейка — слева внизу, не перекрываются). Детерминированная,
+ * встроенным шрифтом — никакого AI-текста. Только те слои, что
+ * реально нарисованы (лес/реки могут отсутствовать).
+ */
+export function drawLegend(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  style: RenderStyle,
+  contourIntervalM: number,
+  hasForest: boolean,
+  hasRivers: boolean,
+): void {
+  const rows: { color: [number, number, number]; text: string }[] = [
+    { color: style.waterDeep, text: "WATER" },
+  ];
+  if (hasForest) rows.push({ color: style.forestColor, text: "FOREST" });
+  if (hasRivers) rows.push({ color: style.riverColor, text: "RIVERS" });
+  rows.push({ color: style.contourColor, text: `CONTOURS ${Math.round(contourIntervalM)}m` });
+  const square = 7;
+  const rowH = 10;
+  const pad = 4;
+  const textW = Math.max(...rows.map((r) => r.text.length)) * 6;
+  const panelW = pad * 3 + square + textW;
+  const panelH = pad * 2 + rows.length * rowH - 2;
+  const margin = style.frameWidthPx + 4;
+  const x0 = width - panelW - margin;
+  const y0 = height - panelH - margin;
+  if (x0 < margin || y0 < margin) return; // крошечная карта — легенда не помещается
+  // Плашка: фон + бордюр цвета рамки.
+  drawRect(rgba, width, height, x0 - 1, y0 - 1, panelW + 2, panelH + 2, style.frameColor);
+  drawRect(rgba, width, height, x0, y0, panelW, panelH, style.background);
+  rows.forEach((row, idx) => {
+    const ry = y0 + pad + idx * rowH;
+    drawRect(rgba, width, height, x0 + pad, ry, square, square, row.color);
+    drawText(rgba, width, height, x0 + pad * 2 + square, ry + 1, row.text, style.labelColor, 1);
+  });
+}
+
 /* ---------- Компоновка (ТЗ §11, порядок слоёв) ---------- */
 
 export interface DeterministicOverlaysOptions {
@@ -505,6 +559,10 @@ export interface DeterministicOverlaysOptions {
   indexContourEvery: number;
   showScaleBar: boolean;
   showNorthArrow: boolean;
+  /** Итерация 24: растровая легенда (ТЗ §20.7). */
+  showLegend: boolean;
+  /** В легенде показываются только реально нарисованные слои. */
+  hasForest: boolean;
   style: RenderStyle;
 }
 
@@ -570,6 +628,10 @@ export function drawDeterministicOverlays(
   if (opts.showScaleBar) drawScaleBar(base, width, height, cellSizeKm, style);
   if (opts.showNorthArrow) drawNorthArrow(base, width, height, style);
   drawFrame(base, width, height, style);
+  // Легенда поверх рамки, но внутри полей (итерация 24).
+  if (opts.showLegend) {
+    drawLegend(base, width, height, style, contourIntervalM, opts.hasForest, riverMask !== null);
+  }
   return { labelsTotal };
 }
 
@@ -670,6 +732,16 @@ export function renderBaseMap(
   // 7–11. Детерминированные верхние слои (итерация 23: та же функция
   // повторно наносит их поверх AI-текстуры при композитинге).
   const scaleBarKm = niceScaleBarKm((width * cellSizeKm) / 5);
+  let hasForest = st.showForest;
+  if (hasForest) {
+    hasForest = false;
+    for (let i = 0; i < n; i += 1) {
+      if (forest[i] > 0) {
+        hasForest = true;
+        break;
+      }
+    }
+  }
   const { labelsTotal } = drawDeterministicOverlays(base, {
     width,
     height,
@@ -680,6 +752,8 @@ export function renderBaseMap(
     indexContourEvery: st.indexContourEvery,
     showScaleBar: st.showScaleBar,
     showNorthArrow: st.showNorthArrow,
+    showLegend: st.showLegend,
+    hasForest,
     style,
   });
 

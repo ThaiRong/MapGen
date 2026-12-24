@@ -130,10 +130,12 @@ import {
   protectedMask,
 } from "../src/core/pregen/ai";
 import type { AIProvider, AIRequest, AIResult } from "../src/core/pregen/ai";
+import { readGeotiffFloat32, writeGeotiffFloat32 } from "../src/core/pregen/geotiff";
 import {
   autoContourInterval,
   coverMask,
   drawDeterministicOverlays,
+  drawLegend,
   drawText,
   extractContours,
   hillshade,
@@ -3307,8 +3309,8 @@ const demSpec = (gridMax = 256) => {
   const stats = JSON.parse(res.contents[statsArt!.id]) as { landMax: number | null; waterShare: number; algoVersion: string };
   assert(typeof stats.waterShare === "number" && stats.algoVersion === TERRAIN_ALGO_VERSION, "ит.20: terrain_stats.json численный");
   assert(stats.landMax !== null && stats.landMax > 0, "ит.20: максимум суши в stats положительный");
-  const demArt = res.version.artifacts.find((a) => a.name === "dem.f32");
-  assert(demArt !== undefined && res.contents[demArt!.id].length > 1000, "ит.20: dem.f32 записан (base64)");
+  const demArt = res.version.artifacts.find((a) => a.name === "dem.tif");
+  assert(demArt !== undefined && demArt!.kind === "binary" && res.contents[demArt!.id].length > 1000, "ит.24: dem.tif записан (base64, binary)");
   // Итоговый stats.json содержит блок terrain
   const finalStatsArt = res.version.artifacts.find((a) => a.name === "stats.json");
   const finalStats = JSON.parse(res.contents[finalStatsArt!.id]) as { terrain: { landMax: number | null; waterShare: number } | null };
@@ -4125,6 +4127,118 @@ const WATER_DEFAULT = { landWaterRatio: 0.3, lakeShare: 0, riverDensity: 0.5, ca
   const baseArt = res.version.artifacts.find((a) => a.name === "base_map.png");
   const finalArt = res.version.artifacts.find((a) => a.name === "final_map.png");
   assert(res.contents[baseArt!.id] === res.contents[finalArt!.id], "ит.23: AI выключен — final == base");
+}
+
+/* ---------- Итерация 24: GeoTIFF, легенда, экспорт ---------- */
+
+// 74.1 GeoTIFF: magic bytes и round-trip побайтово
+{
+  const w = 7;
+  const h = 5;
+  const dem = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i += 1) dem[i] = i * 3.25 - 40.5; // дробные и отрицательные
+  const tiff = writeGeotiffFloat32(dem, w, h, 2.5);
+  assert(tiff[0] === 0x49 && tiff[1] === 0x49 && tiff[2] === 42 && tiff[3] === 0, "ит.24: magic bytes little-endian TIFF");
+  const back = readGeotiffFloat32(tiff);
+  assert(back.width === w && back.height === h, "ит.24: размеры после round-trip");
+  assert(Math.abs(back.scaleM - 2500) < 1e-6, "ит.24: масштаб в метрах (2.5 км → 2500 м)");
+  let same = true;
+  for (let i = 0; i < dem.length; i += 1) if (back.dem[i] !== dem[i]) same = false;
+  assert(same, "ит.24: float32 round-trip побайтово");
+}
+// 74.2 GeoTIFF: детерминизм и защита от неверных размеров
+{
+  const dem = new Float32Array(16).fill(12.5);
+  const a = writeGeotiffFloat32(dem, 4, 4, 1);
+  const b = writeGeotiffFloat32(dem, 4, 4, 1);
+  let same = a.length === b.length;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) same = false;
+  assert(same, "ит.24: GeoTIFF детерминирован");
+  let threw = false;
+  try {
+    writeGeotiffFloat32(new Float32Array(3), 2, 2, 1);
+  } catch {
+    threw = true;
+  }
+  assert(threw, "ит.24: несовпадение размеров — ошибка");
+}
+// 74.3 Легенда: рисует, идемпотентна, уважает showLegend
+{
+  const w = 160;
+  const h = 96;
+  const blank = new Uint8ClampedArray(w * h * 4).fill(255);
+  const withLegend = new Uint8ClampedArray(blank);
+  drawLegend(withLegend, w, h, MODERN_TOPOGRAPHIC_STYLE, 100, true, true);
+  let changed = false;
+  for (let i = 0; i < blank.length; i += 1) if (blank[i] !== withLegend[i]) changed = true;
+  assert(changed, "ит.24: легенда рисует пиксели");
+  const twice = new Uint8ClampedArray(withLegend);
+  drawLegend(twice, w, h, MODERN_TOPOGRAPHIC_STYLE, 100, true, true);
+  let same = true;
+  for (let i = 0; i < twice.length; i += 1) if (twice[i] !== withLegend[i]) same = false;
+  assert(same, "ит.24: легенда идемпотентна");
+  // Меньше слоёв — другая плашка (короче).
+  const noForest = new Uint8ClampedArray(blank);
+  drawLegend(noForest, w, h, MODERN_TOPOGRAPHIC_STYLE, 100, false, false);
+  let differs = false;
+  for (let i = 0; i < noForest.length; i += 1) if (noForest[i] !== withLegend[i]) differs = true;
+  assert(differs, "ит.24: набор строк легенды зависит от нарисованных слоёв");
+}
+// 74.4 drawDeterministicOverlays: showLegend=false не трогает правый нижний угол
+{
+  const terrain = generateDem(demSpec(128), "seed-legend-flag");
+  const specNoLegend = defaultMapSpec();
+  specNoLegend.style.showLegend = false;
+  const specLegend = defaultMapSpec(); // showLegend по умолчанию true
+  const a = renderBaseMap(specNoLegend, terrain, null, undefined);
+  const b = renderBaseMap(specLegend, terrain, null, undefined);
+  let differs = false;
+  for (let i = 0; i < a.baseRgba.length; i += 1) if (a.baseRgba[i] !== b.baseRgba[i]) differs = true;
+  assert(differs, "ит.24: showLegend=true добавляет легенду");
+}
+// 74.5 Полный прогон: dem.tif — финальная DEM, обязательные артефакты ТЗ §11
+{
+  const res = await runMock(defaultMapSpec(), "seed-geotiff-pipe");
+  const names = res.version.artifacts.map((a) => a.name);
+  for (const required of [
+    "final_map.png",
+    "base_map.png",
+    "dem.tif",
+    "dem_preview.png",
+    "hillshade.png",
+    "contours.geojson",
+    "rivers.geojson",
+    "hypsometry.png",
+    "forest.png",
+    "water.png",
+    "request.json",
+    "stats.json",
+    "provenance.json",
+  ]) {
+    assert(names.includes(required), `ит.24: обязательный артефакт ${required} создан`);
+  }
+  assert(!names.includes("dem.f32"), "ит.24: промежуточный dem.f32 удалён");
+  const tifArt = res.version.artifacts.find((a) => a.name === "dem.tif")!;
+  assert(tifArt.kind === "binary", "ит.24: dem.tif — kind binary");
+  const tiffBytes = new Uint8Array(Buffer.from(res.contents[tifArt.id], "base64"));
+  const back = readGeotiffFloat32(tiffBytes);
+  // dem.tif — ФИНАЛЬНАЯ DEM после гидрокоррекции: вода на уровне моря.
+  const statsArt = res.version.artifacts.find((a) => a.name === "terrain_stats.json")!;
+  const tstats = JSON.parse(res.contents[statsArt.id]) as { seaLevelM: number; maxElevationM: number; width: number; height: number };
+  assert(back.width === tstats.width && back.height === tstats.height, "ит.24: размеры dem.tif совпадают со stats");
+  assert(Math.abs(back.scaleM - (res.version.spec.territory.widthKm / tstats.width) * 1000) < 1, "ит.24: масштаб dem.tif в метрах");
+  let waterAtSea = true;
+  let landMax = -Infinity;
+  for (let i = 0; i < back.dem.length; i += 1) {
+    if (back.dem[i] <= tstats.seaLevelM + 1e-6) {
+      if (back.dem[i] < tstats.seaLevelM - 0.01) waterAtSea = false;
+    } else if (back.dem[i] > landMax) {
+      landMax = back.dem[i];
+    }
+  }
+  assert(waterAtSea, "ит.24: вода в dem.tif не глубже уровня моря");
+  const err = Math.abs(landMax - tstats.maxElevationM) / Math.max(1, tstats.maxElevationM - tstats.seaLevelM);
+  assert(err <= 0.005, `ит.24: максимум суши в dem.tif ≈ maxElevationM (отклонение ${(err * 100).toFixed(3)}%)`);
 }
 
 console.log(`\nВсе ${passed} проверок пройдены`);
