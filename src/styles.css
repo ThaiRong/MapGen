@@ -1817,3 +1817,74 @@ textarea:focus-visible,
   border-radius: 6px;
   background: #16171c;
 }
+
+/* ===== Итерация 29 (UI/UX) ===== */
+
+/* Липкая плашка запуска в PregenPanel: всегда в зоне видимости. */
+.pregen-panel {
+  position: relative;
+}
+
+.pregen-launch-bar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 0 4px;
+  margin-top: 10px;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  z-index: 5;
+}
+
+/* Крупный просмотр превью версии. */
+.image-preview-modal {
+  padding: 10px;
+}
+
+/* Кликабельный сброс масштаба в статус-баре. */
+.status-zoom {
+  cursor: pointer;
+  border-radius: 3px;
+  padding: 0 4px;
+}
+
+.status-zoom:hover {
+  background: rgba(79, 140, 255, 0.15);
+  color: var(--text);
+}
+
+/* Редактируемое название проекта в статус-баре. */
+.project-title {
+  border-bottom: 1px dashed var(--text-dim);
+}
+
+.project-title:hover,
+.project-title:focus {
+  border-bottom-color: var(--accent);
+}
+
+/* Видимый фокус для клавиатурного обхода (доступность). */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+a:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Компактный тулбар при узком окне: только иконки инструментов. */
+@media (max-width: 1100px) {
+  .toolbar-row .tool-btn span:not(.tool-icon) {
+    display: none;
+  }
+}
+
+/* Заголовок диалога — ручка перетаскивания (итерация 29). */
+.resizable-modal h3 {
+  cursor: move;
+  user-select: none;
+}

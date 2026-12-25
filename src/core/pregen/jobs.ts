@@ -107,3 +107,27 @@ export function pushVersion(versions: GenerationVersion[], version: GenerationVe
 export function replaceVersion(versions: GenerationVersion[], version: GenerationVersion): GenerationVersion[] {
   return versions.map((v) => (v.id === version.id ? version : v));
 }
+
+/**
+ * Удаление версии по id (итерация 29). Возвращает обновлённый список
+ * и удалённую версию — вызывающий код чистит её артефакты из
+ * contents. Активное задание удалять нельзя (проверка на UI-слое).
+ */
+export function removeVersion(
+  versions: GenerationVersion[],
+  id: string,
+): { versions: GenerationVersion[]; removed: GenerationVersion | null } {
+  const removed = versions.find((v) => v.id === id) ?? null;
+  if (!removed) return { versions, removed: null };
+  return { versions: versions.filter((v) => v.id !== id), removed };
+}
+
+/**
+ * Переименование версии (итерация 29): меняет name в снапшоте спеки.
+ * Пустое имя не применяется, список не трогается.
+ */
+export function renameVersion(versions: GenerationVersion[], id: string, name: string): GenerationVersion[] {
+  const trimmed = name.trim();
+  if (!trimmed) return versions;
+  return versions.map((v) => (v.id === id ? { ...v, spec: { ...v.spec, name: trimmed } } : v));
+}

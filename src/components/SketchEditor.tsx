@@ -21,6 +21,7 @@ import {
 } from "../core/pregen/sketch";
 import type { MapSpec } from "../core/pregen/types";
 import { useAppStore } from "../state/store";
+import ConfirmDialog from "./ConfirmDialog";
 
 /** Большая сторона растра схемы, px (задокументированный фикс). */
 export const SKETCH_RASTER_MAX = 512;
@@ -58,6 +59,7 @@ export default function SketchEditor({ spec, patch }: { spec: MapSpec; patch: (p
   const [tool, setTool] = useState<Tool>({ kind: "brush", classId: SKETCH_CLASS.water });
   const [brushSize, setBrushSize] = useState(9);
   const [zoom, setZoom] = useState(1);
+  const [confirmClear, setConfirmClear] = useState(false); // подтверждение очистки (итерация 29)
   const [diag, setDiag] = useState<{ shares: ReturnType<typeof classifyRgba>["shares"]; warnings: string[] } | null>(null);
   const [, setUndoTick] = useState(0); // перерисовка кнопок undo/redo
 
@@ -351,10 +353,10 @@ export default function SketchEditor({ spec, patch }: { spec: MapSpec; patch: (p
         </label>
         <button className="mini" onClick={undo} disabled={undoRef.current.length === 0}>↩ Отмена</button>
         <button className="mini" onClick={redo} disabled={redoRef.current.length === 0}>↪ Повтор</button>
-        <button className="mini" onClick={() => setZoom((z) => Math.max(1, z - 1))}>−</button>
+        <button className="mini" onClick={() => setZoom((z) => Math.max(1, z - 1))} aria-label="Уменьшить масштаб схемы">−</button>
         <span className="hint">{zoom}×</span>
-        <button className="mini" onClick={() => setZoom((z) => Math.min(6, z + 1))}>+</button>
-        <button className="mini" onClick={clearAll}>Очистить</button>
+        <button className="mini" onClick={() => setZoom((z) => Math.min(6, z + 1))} aria-label="Увеличить масштаб схемы">+</button>
+        <button className="mini" onClick={() => setConfirmClear(true)} title="Стереть всю схему (доступна отмена ↩)">Очистить</button>
         <label className="mini" style={{ cursor: "pointer", border: "1px solid var(--border, #444)", borderRadius: 3, padding: "1px 6px" }}>
           Импорт PNG
           <input
@@ -394,6 +396,18 @@ export default function SketchEditor({ spec, patch }: { spec: MapSpec; patch: (p
           ))}
         </div>
       )}
+      <ConfirmDialog
+        open={confirmClear}
+        title="Очистить схему?"
+        message="Весь нарисованный растр будет стёрт (останется доступна отмена ↩ в редакторе). Продолжить?"
+        confirmLabel="Очистить"
+        danger
+        onConfirm={() => {
+          clearAll();
+          setConfirmClear(false);
+        }}
+        onCancel={() => setConfirmClear(false)}
+      />
     </div>
   );
 }

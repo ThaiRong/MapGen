@@ -200,6 +200,14 @@ export default function ReferencesPanel({ spec, patch }: { spec: MapSpec; patch:
               {m.licenseNote === "" ? "Лицензия не указана!" : m.licenseNote}
               {m.attribution && ` · ${m.attribution}`}
             </div>
+            {/* Итерация 29 (P3.16): следующий шаг после скачивания — включить пак. */}
+            {installed && !checked && (
+              <div className="hint" style={{ color: "var(--accent, #61afef)" }}>
+                {isStyle
+                  ? "Пак установлен — включите его чекбоксом выше, и он попадёт в AI-стилизацию."
+                  : "Пак скачан — включите его чекбоксом выше: береговые линии станут изрезаннее."}
+              </div>
+            )}
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
               {!installed && m.source.url && (
                 <button className="mini" disabled={busy} onClick={() => downloadPack(m)}>

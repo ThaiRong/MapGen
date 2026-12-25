@@ -1,10 +1,12 @@
 /**
- * Панель прегенерации (итерации 18–20, направление MapForge): форма
- * MapSpec по группам, запуск/отмена задания, прогресс, версии
- * генераций. Итерация 20: предпросмотр DEM в завершённой версии и
- * установка его подложкой активной карты («Показать на карте»).
- * Редактор схемы — итерация 19. AI выключен по умолчанию.
- * Интерфейс на русском.
+ * Панель «Карты (MapForge)» (итерации 18–20, 29): форма MapSpec по
+ * группам, запуск/отмена задания, прогресс, версии генераций.
+ * Итерация 29 (UI/UX): липкая плашка запуска с индикатором
+ * «параметры изменены», показ итоговой карты на холсте, крупный
+ * просмотр превью, создание карты проекта из версии, удаление и
+ * переименование версий, миниатюры в ряд, сравнение A/B,
+ * подтверждение замены непустой подложки, empty-state без версий.
+ * AI выключен по умолчанию. Интерфейс на русском.
  */
 
 import { useState } from "react";
@@ -18,6 +20,7 @@ import type { RenderResult } from "../core/pregen/renderer";
 import { useAppStore } from "../state/store";
 import SketchEditor from "./SketchEditor";
 import ReferencesPanel from "./ReferencesPanel";
+import ConfirmDialog from "./ConfirmDialog";
 
 /** Подпись размера поселения (градация 1..10). */
 function settlementSizeLabel(size: number): string {
@@ -36,6 +39,12 @@ function settlementSizeLabel(size: number): string {
   return labels[size] ?? String(size);
 }
 
+/** Данные превью для крупного просмотра (клик по миниатюре). */
+interface PreviewTarget {
+  url: string;
+  title: string;
+}
+
 export default function PregenPanel() {
   const spec = useAppStore((s) => s.project.pregen?.spec) ?? defaultMapSpec();
   const setSpec = useAppStore((s) => s.setPregenSpec);
@@ -45,27 +54,37 @@ export default function PregenPanel() {
   const start = useAppStore((s) => s.startPregenGeneration);
   const cancel = useAppStore((s) => s.cancelPregenGeneration);
   const repeat = useAppStore((s) => s.repeatPregenVersion);
+  const deleteVersion = useAppStore((s) => s.deletePregenVersion);
+  const renameVersionAction = useAppStore((s) => s.renamePregenVersion);
+  const createMapFromVersion = useAppStore((s) => s.createMapFromPregenVersion);
   const contents = useAppStore((s) => s.project.pregen?.contents) ?? {};
 
-  /** Итерация 20: предпросмотр DEM подложкой активной карты. */
-  const showOnMap = (v: GenerationVersion): void => {
+  const [preview, setPreview] = useState<PreviewTarget | null>(null);
+  /** Отложенная установка подложки — ждёт подтверждения замены (итерация 29). */
+  const [pendingUnderlay, setPendingUnderlay] = useState<{ run: () => void } | null>(null);
+
+  /**
+   * Итерация 29: установка растра версии подложкой активной карты.
+   * Геометрия прежней подложки сохраняется. Если подложка уже
+   * непустая — сначала подтверждение (замена попадает в историю,
+   * undo возвращает прежнюю).
+   */
+  const applyUnderlay = (v: GenerationVersion, artifactName: string, label: string, width: number, height: number): void => {
     const s = useAppStore.getState();
     const mapId = s.activeMapId;
     const map = s.project.maps[mapId];
     if (!map) return;
-    const art = v.artifacts.find((a) => a.name === "dem_preview.png");
+    const art = v.artifacts.find((a) => a.name === artifactName);
     const dataUrl = art ? s.project.pregen?.contents?.[art.id] : undefined;
     if (!art || !dataUrl || !dataUrl.startsWith("data:image")) return;
-    const stats = readTerrainStats(v, s.project.pregen?.contents ?? {});
-    const naturalWidth = stats?.width ?? 1024;
-    const naturalHeight = stats?.height ?? 1024;
-    // Геометрия: сохраняем положение прежней подложки, иначе — по центру вида.
+    const naturalWidth = Math.max(1, width);
+    const naturalHeight = Math.max(1, height);
     const worldWidth = map.underlay?.worldWidth ?? 1600;
-    const worldHeight = worldWidth * (naturalHeight / Math.max(1, naturalWidth));
+    const worldHeight = worldWidth * (naturalHeight / naturalWidth);
     const ts = new Date().toISOString();
     s.setUnderlay(mapId, {
       dataUrl,
-      name: `Предпросмотр высот «${v.spec.name}» (${v.seed})`,
+      name: `${label} «${v.spec.name}» (${v.seed})`,
       naturalWidth,
       naturalHeight,
       opacity: map.underlay?.opacity ?? 0.7,
@@ -80,12 +99,40 @@ export default function PregenPanel() {
     });
   };
 
+  const requestUnderlay = (run: () => void): void => {
+    const s = useAppStore.getState();
+    const map = s.project.maps[s.activeMapId];
+    if (!map) return;
+    if (map.underlay) setPendingUnderlay({ run });
+    else run();
+  };
+
+  /** Предпросмотр высот подложкой активной карты. */
+  const showOnMap = (v: GenerationVersion): void => {
+    const stats = readTerrainStats(v, useAppStore.getState().project.pregen?.contents ?? {});
+    requestUnderlay(() =>
+      applyUnderlay(v, "dem_preview.png", "Предпросмотр высот", stats?.width ?? 1024, stats?.height ?? 1024),
+    );
+  };
+
+  /** Итерация 29: итоговая карта подложкой активной карты. */
+  const showFinalOnMap = (v: GenerationVersion): void => {
+    requestUnderlay(() =>
+      applyUnderlay(v, "final_map.png", "Итоговая карта", v.spec.output.widthPx, v.spec.output.heightPx),
+    );
+  };
+
   const patch = (p: Partial<MapSpec>) => setSpec({ ...spec, ...p });
   const activeJob = versions.find((v) => v.id === activeJobId) ?? null;
   const busy = activeJob !== null;
 
+  // Индикатор «параметры изменены с последнего запуска» (итерация 29):
+  // сравнение текущей спеки со снапшотом последней версии.
+  const lastVersion = versions.length > 0 ? versions[versions.length - 1] : null;
+  const specChanged = lastVersion !== null && JSON.stringify(spec) !== JSON.stringify(lastVersion.spec);
+
   return (
-    <div className="gen-panel">
+    <div className="gen-panel pregen-panel">
       <div className="field">
         <label>Название карты</label>
         <input type="text" value={spec.name} onChange={(e) => patch({ name: e.target.value })} />
@@ -97,6 +144,7 @@ export default function PregenPanel() {
           <button
             className="mini"
             title="Случайное зерно"
+            aria-label="Случайное зерно"
             onClick={() => patch({ seed: `зерно-${Math.floor(Math.random() * 1e9).toString(36)}` })}
           >
             🎲
@@ -125,15 +173,79 @@ export default function PregenPanel() {
         </div>
       )}
 
-      <button className="primary" disabled={busy} onClick={() => void start()}>
-        {busy ? "Генерация…" : "Создать карту"}
-      </button>
-      {busy && activeJob && (
-        <button onClick={cancel}>Отменить</button>
-      )}
-
       {activeJob && <JobStatusBlock job={activeJob} />}
-      <VersionsBlock versions={versions} activeJobId={activeJobId} onRepeat={repeat} contents={contents} onShowOnMap={showOnMap} />
+      <VersionsBlock
+        versions={versions}
+        activeJobId={activeJobId}
+        onRepeat={repeat}
+        contents={contents}
+        onShowOnMap={showOnMap}
+        onShowFinalOnMap={showFinalOnMap}
+        onCreateMap={createMapFromVersion}
+        onDelete={deleteVersion}
+        onRename={renameVersionAction}
+        onPreview={setPreview}
+      />
+
+      {/* Липкая плашка запуска (итерация 29): всегда в зоне видимости. */}
+      <div className="pregen-launch-bar">
+        <button className="primary" disabled={busy} onClick={() => void start()}>
+          {busy ? "Генерация…" : "Создать карту"}
+        </button>
+        {busy && activeJob && <button onClick={cancel}>Отменить</button>}
+        <div className="hint">
+          Зерно: {spec.seed.trim() || "случайное"}
+          {specChanged && (
+            <span style={{ color: "var(--warning, #e5c07b)" }} title="Текущие параметры отличаются от снапшота последней версии">
+              {" "}· ● параметры изменены с последнего запуска
+            </span>
+          )}
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={pendingUnderlay !== null}
+        title="Замена подложки"
+        message="На активной карте уже есть подложка — она будет заменена (её положение сохранится; отмена действия вернёт прежнюю). Продолжить?"
+        confirmLabel="Заменить"
+        onConfirm={() => {
+          pendingUnderlay?.run();
+          setPendingUnderlay(null);
+        }}
+        onCancel={() => setPendingUnderlay(null)}
+      />
+      {preview && <ImagePreviewModal preview={preview} onClose={() => setPreview(null)} />}
+    </div>
+  );
+}
+
+/** Крупный просмотр превью (итерация 29): Esc/клик — закрыть. */
+function ImagePreviewModal({ preview, onClose }: { preview: PreviewTarget; onClose: () => void }) {
+  return (
+    <div
+      className="modal-overlay"
+      role="dialog"
+      aria-label={preview.title}
+      onClick={onClose}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onClose();
+      }}
+    >
+      <div
+        className="modal image-preview-modal"
+        style={{ maxWidth: "92vw", maxHeight: "92vh", display: "flex", flexDirection: "column", gap: 6 }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <strong>{preview.title}</strong>
+          <button className="mini" onClick={onClose} aria-label="Закрыть просмотр">✕</button>
+        </div>
+        <img
+          src={preview.url}
+          alt={preview.title}
+          style={{ maxWidth: "100%", maxHeight: "80vh", objectFit: "contain", display: "block" }}
+        />
+      </div>
     </div>
   );
 }
@@ -574,129 +686,232 @@ function JobStatusBlock({ job }: { job: GenerationVersion }) {
   );
 }
 
+/** Превью одной версии: итог/DEM/реки — для миниатюр и сравнения. */
+interface VersionPreviews {
+  final?: { url: string; caption: string };
+  dem?: { url: string; caption: string };
+  rivers?: { url: string; caption: string };
+}
+
+function collectPreviews(v: GenerationVersion, contents: Record<string, string>): VersionPreviews {
+  const out: VersionPreviews = {};
+  const stats = readTerrainStats(v, contents);
+  const hydro = readHydrologyStats(v, contents);
+  const render = readRenderStats(v, contents);
+  const aiResult = readAiResult(v, contents);
+  const settlements = readSettlementsStats(v, contents);
+  const finalArt = v.artifacts.find((a) => a.name === "final_map.png");
+  const finalUrl = finalArt ? contents[finalArt.id] : undefined;
+  if (typeof finalUrl === "string" && finalUrl.startsWith("data:image")) {
+    let caption = "Итоговая карта";
+    if (render) {
+      caption += ` · горизонтали: ${render.contourIntervalM} м${render.autoInterval ? " (авто)" : ""} · уровней: ${render.levelsTotal} · подписей: ${render.labelsTotal} · линейка: ${render.scaleBarKm} км`;
+    }
+    if (aiResult) {
+      caption += ` · AI-стилизация: применена (${aiResult.provider}${typeof aiResult.metadata.model === "string" ? `, ${aiResult.metadata.model}` : ""})`;
+    }
+    if (settlements && settlements.requested > 0) {
+      caption += ` · поселений: ${settlements.placed}${settlements.placed < settlements.requested ? ` (из ${settlements.requested})` : ""}`;
+    }
+    out.final = { url: finalUrl, caption };
+  }
+  const demArt = v.artifacts.find((a) => a.name === "dem_preview.png");
+  const demUrl = demArt ? contents[demArt.id] : undefined;
+  if (typeof demUrl === "string" && demUrl.startsWith("data:image")) {
+    let caption = "Предпросмотр высот (технический)";
+    if (stats) {
+      caption += ` · макс. высота: ${stats.landMax !== null ? `${Math.round(stats.landMax)} м` : "—"} · доля воды: ${(stats.waterShare * 100).toFixed(1)}%`;
+    }
+    out.dem = { url: demUrl, caption };
+  }
+  const riversArt = v.artifacts.find((a) => a.name === "rivers_preview.png");
+  const riversUrl = riversArt ? contents[riversArt.id] : undefined;
+  if (typeof riversUrl === "string" && riversUrl.startsWith("data:image")) {
+    let caption = "Реки (технический предпросмотр)";
+    if (hydro) {
+      caption += ` · рек: ${hydro.riversTotal} · длина: ${hydro.totalLengthKm.toFixed(1)} км · порог стока: ${hydro.thresholdKm2.toFixed(2)} км²${hydro.carved ? " · русла прорезаны" : ""}`;
+    }
+    out.rivers = { url: riversUrl, caption };
+  }
+  return out;
+}
+
 function VersionsBlock({
   versions,
   activeJobId,
   onRepeat,
   contents,
   onShowOnMap,
+  onShowFinalOnMap,
+  onCreateMap,
+  onDelete,
+  onRename,
+  onPreview,
 }: {
   versions: GenerationVersion[];
   activeJobId: string | null;
   onRepeat: (id: string) => void;
   contents: Record<string, string>;
   onShowOnMap: (v: GenerationVersion) => void;
+  onShowFinalOnMap: (v: GenerationVersion) => void;
+  onCreateMap: (id: string) => void;
+  onDelete: (id: string) => void;
+  onRename: (id: string, name: string) => void;
+  onPreview: (p: PreviewTarget) => void;
 }) {
-  if (versions.length === 0) return null;
+  const [deleteTarget, setDeleteTarget] = useState<GenerationVersion | null>(null);
+  const [renameId, setRenameId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  /** Первая выбранная версия сравнения A/B (итерация 29). */
+  const [compareAId, setCompareAId] = useState<string | null>(null);
+  const [comparePair, setComparePair] = useState<{ a: GenerationVersion; b: GenerationVersion } | null>(null);
+
+  if (versions.length === 0) {
+    return (
+      <Section title="Версии генераций (0)">
+        <div className="hint">Версий пока нет — заполните параметры выше и нажмите «Создать карту».</div>
+      </Section>
+    );
+  }
   const ordered = [...versions].reverse();
+
+  const onCompare = (v: GenerationVersion): void => {
+    if (compareAId === null) {
+      setCompareAId(v.id);
+      return;
+    }
+    if (compareAId === v.id) {
+      setCompareAId(null);
+      return;
+    }
+    const a = versions.find((x) => x.id === compareAId);
+    setCompareAId(null);
+    if (a) setComparePair({ a, b: v });
+  };
+
   return (
     <Section title={`Версии генераций (${versions.length})`}>
+      {compareAId !== null && (
+        <div className="hint" style={{ color: "var(--accent, #61afef)" }}>
+          Сравнение: выбрана первая версия — нажмите «A/B» на второй (повторный клик снимает выбор).
+        </div>
+      )}
       {ordered.map((v) => {
-        const previewArt = v.artifacts.find((a) => a.name === "dem_preview.png");
-        const previewUrl = previewArt ? contents[previewArt.id] : undefined;
-        const isRealPreview = typeof previewUrl === "string" && previewUrl.startsWith("data:image");
-        const stats = readTerrainStats(v, contents);
-        const riversArt = v.artifacts.find((a) => a.name === "rivers_preview.png");
-        const riversUrl = riversArt ? contents[riversArt.id] : undefined;
-        const isRealRivers = typeof riversUrl === "string" && riversUrl.startsWith("data:image");
-        const hydro = readHydrologyStats(v, contents);
-        const finalArt = v.artifacts.find((a) => a.name === "final_map.png");
-        const finalUrl = finalArt ? contents[finalArt.id] : undefined;
-        const isRealFinal = typeof finalUrl === "string" && finalUrl.startsWith("data:image");
-        const render = readRenderStats(v, contents);
-        const aiResult = readAiResult(v, contents);
-        const settlements = readSettlementsStats(v, contents);
+        const previews = collectPreviews(v, contents);
+        const thumbs = [
+          previews.final ? { key: "final", label: "Итог", ...previews.final } : null,
+          previews.dem ? { key: "dem", label: "DEM", ...previews.dem } : null,
+          previews.rivers ? { key: "rivers", label: "Реки", ...previews.rivers } : null,
+        ].filter((t): t is { key: string; label: string; url: string; caption: string } => t !== null);
+        const terminal = isTerminalStatus(v.progress.status);
+        const isActiveJob = v.id === activeJobId;
         return (
           <div key={v.id} className="field" style={{ borderTop: "1px solid var(--border, #444)", paddingTop: 4 }}>
-            <div>
-              <strong>{v.spec.name}</strong> · зерно: {v.seed}
-            </div>
+            {renameId === v.id ? (
+              <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                <input
+                  type="text"
+                  value={renameDraft}
+                  autoFocus
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      onRename(v.id, renameDraft);
+                      setRenameId(null);
+                    }
+                    if (e.key === "Escape") setRenameId(null);
+                  }}
+                  onBlur={() => {
+                    onRename(v.id, renameDraft);
+                    setRenameId(null);
+                  }}
+                  style={{ flex: 1 }}
+                />
+              </div>
+            ) : (
+              <div style={{ display: "flex", gap: 4, alignItems: "baseline", flexWrap: "wrap" }}>
+                <strong>{v.spec.name}</strong>
+                <span className="hint">· зерно: {v.seed}</span>
+                <button
+                  className="mini"
+                  title="Переименовать версию"
+                  aria-label={`Переименовать версию «${v.spec.name}»`}
+                  onClick={() => {
+                    setRenameId(v.id);
+                    setRenameDraft(v.spec.name);
+                  }}
+                >
+                  ✎
+                </button>
+              </div>
+            )}
             <div className="hint">
               {STAGE_LABELS[v.progress.status] ?? v.progress.status}
               {v.interrupted ? " (прервано перезапуском)" : ""} · артефактов: {v.artifacts.length}
               {v.warnings.length > 0 ? ` · предупреждений: ${v.warnings.length}` : ""}
             </div>
             {v.error && <div className="hint" style={{ color: "var(--danger, #e06c75)" }}>{v.error}</div>}
-            {isRealFinal && (
-              <div style={{ marginTop: 4 }}>
-                <img
-                  src={finalUrl}
-                  alt={`Итоговая карта «${v.spec.name}»`}
-                  style={{ maxWidth: "100%", border: "1px solid var(--border, #444)", borderRadius: 3, display: "block" }}
-                />
-                <div className="hint">
-                  Итоговая карта
-                  {render && (
-                    <>
-                      {" · "}горизонтали: {render.contourIntervalM} м
-                      {render.autoInterval ? " (авто)" : ""}
-                      {" · "}уровней: {render.levelsTotal}
-                      {" · "}подписей: {render.labelsTotal}
-                      {" · "}линейка: {render.scaleBarKm} км
-                    </>
-                  )}
-                  {aiResult && (
-                    <>
-                      {" · "}AI-стилизация: применена ({aiResult.provider}
-                      {typeof aiResult.metadata.model === "string" ? `, ${aiResult.metadata.model}` : ""})
-                    </>
-                  )}
-                  {settlements && settlements.requested > 0 && (
-                    <>
-                      {" · "}поселений: {settlements.placed}
-                      {settlements.placed < settlements.requested ? ` (из ${settlements.requested})` : ""}
-                    </>
-                  )}
-                </div>
-              </div>
-            )}
-            {isRealPreview && (
-              <div style={{ marginTop: 4 }}>
-                <img
-                  src={previewUrl}
-                  alt={`Предпросмотр высот «${v.spec.name}»`}
-                  style={{ maxWidth: "100%", border: "1px solid var(--border, #444)", borderRadius: 3, display: "block" }}
-                />
-                <div className="hint">
-                  Предпросмотр высот (технический)
-                  {stats && (
-                    <>
-                      {" · "}макс. высота: {stats.landMax !== null ? `${Math.round(stats.landMax)} м` : "—"}
-                      {" · "}доля воды: {(stats.waterShare * 100).toFixed(1)}%
-                    </>
-                  )}
-                </div>
-              </div>
-            )}
-            {isRealRivers && (
-              <div style={{ marginTop: 4 }}>
-                <img
-                  src={riversUrl}
-                  alt={`Реки «${v.spec.name}»`}
-                  style={{ maxWidth: "100%", border: "1px solid var(--border, #444)", borderRadius: 3, display: "block" }}
-                />
-                <div className="hint">
-                  Реки (технический предпросмотр)
-                  {hydro && (
-                    <>
-                      {" · "}рек: {hydro.riversTotal}
-                      {" · "}длина: {hydro.totalLengthKm.toFixed(1)} км
-                      {" · "}порог стока: {hydro.thresholdKm2.toFixed(2)} км²
-                      {hydro.carved && <> · русла прорезаны</>}
-                    </>
-                  )}
-                </div>
+            {thumbs.length > 0 && (
+              <div style={{ display: "flex", gap: 6, marginTop: 4, flexWrap: "wrap" }}>
+                {thumbs.map((t) => (
+                  <div key={t.key} style={{ maxWidth: "31%" }}>
+                    <img
+                      src={t.url}
+                      alt={`${t.label} «${v.spec.name}»`}
+                      title={`${t.caption} — клик: крупный просмотр`}
+                      onClick={() => onPreview({ url: t.url, title: `${t.caption} — «${v.spec.name}» (${v.seed})` })}
+                      style={{ width: "100%", border: "1px solid var(--border, #444)", borderRadius: 3, display: "block", cursor: "zoom-in" }}
+                    />
+                    <div className="hint" style={{ fontSize: "0.85em" }}>{t.caption}</div>
+                  </div>
+                ))}
               </div>
             )}
             <div style={{ display: "flex", gap: 6, marginTop: 4, flexWrap: "wrap" }}>
-              {isTerminalStatus(v.progress.status) && v.id !== activeJobId && (
+              {terminal && !isActiveJob && (
                 <button className="mini" onClick={() => onRepeat(v.id)}>Повторить параметры</button>
               )}
-              {isRealPreview && (
-                <button className="mini" onClick={() => onShowOnMap(v)}>Показать на карте</button>
+              {previews.final && (
+                <button className="mini" onClick={() => onShowFinalOnMap(v)} title="Итоговая карта подложкой активной карты">
+                  Итоговую — на холст
+                </button>
+              )}
+              {previews.dem && (
+                <button className="mini" onClick={() => onShowOnMap(v)} title="Технический предпросмотр высот подложкой активной карты">
+                  DEM — на холст
+                </button>
+              )}
+              {previews.final && (
+                <button
+                  className="mini"
+                  onClick={() => onCreateMap(v.id)}
+                  title="Дочерняя карта проекта с итоговой картой подложкой (маркер в центре глобальной карты)"
+                >
+                  Сделать картой проекта
+                </button>
+              )}
+              {terminal && (
+                <button
+                  className={`mini${compareAId === v.id ? " primary" : ""}`}
+                  onClick={() => onCompare(v)}
+                  title="Сравнить две версии бок о бок"
+                >
+                  A/B
+                </button>
+              )}
+              {!isActiveJob && (
+                <button
+                  className="mini"
+                  onClick={() => setDeleteTarget(v)}
+                  title="Удалить версию и её артефакты"
+                  aria-label={`Удалить версию «${v.spec.name}»`}
+                  style={{ color: "var(--danger, #e06c75)" }}
+                >
+                  🗑
+                </button>
               )}
             </div>
-            {isTerminalStatus(v.progress.status) && v.artifacts.length > 0 && (
+            {terminal && v.artifacts.length > 0 && (
               <details style={{ marginTop: 4 }}>
                 <summary className="hint" style={{ cursor: "pointer" }}>Экспорт ({v.artifacts.length} файлов)</summary>
                 <div style={{ marginTop: 2 }}>
@@ -720,6 +935,80 @@ function VersionsBlock({
           </div>
         );
       })}
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title="Удаление версии"
+        message={deleteTarget ? `Версия «${deleteTarget.spec.name}» (${deleteTarget.seed}) и её артефакты будут удалены без возможности восстановления. Продолжить?` : ""}
+        confirmLabel="Удалить"
+        danger
+        onConfirm={() => {
+          if (deleteTarget) onDelete(deleteTarget.id);
+          setDeleteTarget(null);
+        }}
+        onCancel={() => setDeleteTarget(null)}
+      />
+      {comparePair && (
+        <CompareModal
+          a={comparePair.a}
+          b={comparePair.b}
+          contents={contents}
+          onClose={() => setComparePair(null)}
+        />
+      )}
     </Section>
+  );
+}
+
+/** Сравнение двух версий бок о бок (итерация 29). */
+function CompareModal({
+  a,
+  b,
+  contents,
+  onClose,
+}: {
+  a: GenerationVersion;
+  b: GenerationVersion;
+  contents: Record<string, string>;
+  onClose: () => void;
+}) {
+  const column = (v: GenerationVersion, label: string) => {
+    const previews = collectPreviews(v, contents);
+    const img = previews.final ?? previews.dem;
+    return (
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div>
+          <strong>{label}: {v.spec.name}</strong>
+        </div>
+        <div className="hint">зерно: {v.seed} · {STAGE_LABELS[v.progress.status] ?? v.progress.status}</div>
+        {img ? (
+          <img
+            src={img.url}
+            alt={`${label} — ${v.spec.name}`}
+            style={{ width: "100%", border: "1px solid var(--border, #444)", borderRadius: 3, display: "block", marginTop: 4 }}
+          />
+        ) : (
+          <div className="hint" style={{ marginTop: 4 }}>Нет растровых превью</div>
+        )}
+        {img && <div className="hint" style={{ marginTop: 2 }}>{img.caption}</div>}
+      </div>
+    );
+  };
+  return (
+    <div className="modal-overlay" role="dialog" aria-label="Сравнение версий" onClick={onClose}>
+      <div
+        className="modal"
+        style={{ width: "92vw", maxWidth: 1100, maxHeight: "92vh", overflow: "auto" }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+          <strong>Сравнение версий A/B</strong>
+          <button className="mini" onClick={onClose} aria-label="Закрыть сравнение">✕</button>
+        </div>
+        <div style={{ display: "flex", gap: 12 }}>
+          {column(a, "A")}
+          {column(b, "B")}
+        </div>
+      </div>
+    </div>
   );
 }

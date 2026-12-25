@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { PLAYER_READY_EVENT, type PlayerFeedPayload } from "../core/playerFeed";
 import { projectForPlayer } from "../core/projection";
-import { createJob, nextVersionId, pushVersion, replaceVersion } from "../core/pregen/jobs";
+import { createJob, nextVersionId, pushVersion, removeVersion, renameVersion, replaceVersion } from "../core/pregen/jobs";
 import { runPipeline } from "../core/pregen/pipeline";
 import { defaultMapSpec, validateMapSpec } from "../core/pregen/validate";
 import { styleImageFiles, validatePackManifest } from "../core/pregen/sources";
@@ -504,6 +504,8 @@ function bboxPolygon(points: Vec2[], pad: number): Vec2[] {
 export interface AppState {
   project: Project;
   projectPath: string | null;
+  /** Проект изменён с последнего сохранения/загрузки (итерация 29). */
+  projectDirty: boolean;
   activeMapId: MapId;
   selectedEntityId: EntityId | null;
   /** Выбранные примитивы (мультивыделение рамкой или shift+клик). */
@@ -638,6 +640,12 @@ export interface AppState {
   cancelPregenGeneration: () => void;
   /** Подставить спеку завершённой версии обратно в форму. */
   repeatPregenVersion: (id: string) => void;
+  /** Удалить версию и её артефакты из contents (итерация 29). */
+  deletePregenVersion: (id: string) => void;
+  /** Переименовать версию (итерация 29). */
+  renamePregenVersion: (id: string, name: string) => void;
+  /** Создать карту проекта из итоговой карты версии (итерация 29). */
+  createMapFromPregenVersion: (id: string) => void;
 
   /* Туман войны (итерация 7) */
   fogRadius: number;
@@ -703,6 +711,9 @@ export interface AppState {
   /* Раскладка UI (итерация 15): localStorage, не история проекта. */
   rightTab: "inspector" | "generation" | "history" | "pregen";
   setRightTab: (tab: "inspector" | "generation" | "history" | "pregen") => void;
+  /** Диалог справки по горячим клавишам (итерация 29). */
+  hotkeysOpen: boolean;
+  setHotkeysOpen: (open: boolean) => void;
   rightWidth: number;
   setRightWidth: (w: number) => void;
   rightCollapsed: boolean;
@@ -845,6 +856,7 @@ export const useAppStore = create<AppState>()((set, get) => {
     const newHistory = record(history, entry);
     set({
       project: next,
+      projectDirty: true,
       history: newHistory,
       ...sanitize(next, activeMapId, selectedEntityId, selectedPrimitiveIds, selectedTokenId),
       ...(status !== undefined ? { status } : null),
@@ -942,6 +954,7 @@ export const useAppStore = create<AppState>()((set, get) => {
   return {
     project: initialProject,
     projectPath: null,
+    projectDirty: false,
     activeMapId: initialProject.rootMapId,
     selectedEntityId: null,
     selectedPrimitiveIds: [],
@@ -1267,6 +1280,8 @@ export const useAppStore = create<AppState>()((set, get) => {
       }));
       persistUi(get());
     },
+    hotkeysOpen: false,
+    setHotkeysOpen: (open) => set({ hotkeysOpen: open }),
     setRightWidth: (w) => {
       const clamped = Math.max(260, Math.min(560, Math.round(w)));
       set({ rightWidth: clamped });
@@ -2112,13 +2127,13 @@ export const useAppStore = create<AppState>()((set, get) => {
     setPregenSpec: (spec) => {
       const { project } = get();
       const pregen = project.pregen ?? { spec, versions: [] };
-      set({ project: { ...project, pregen: { ...pregen, spec } }, pregenError: null });
+      set({ project: { ...project, pregen: { ...pregen, spec } }, pregenError: null, projectDirty: true });
     },
 
     setPregenSketch: (sketch) => {
       const { project } = get();
       const pregen = project.pregen ?? { spec: defaultMapSpec(), versions: [] };
-      set({ project: { ...project, pregen: { ...pregen, sketch } } });
+      set({ project: { ...project, pregen: { ...pregen, sketch } }, projectDirty: true });
     },
 
     startPregenGeneration: async () => {
@@ -2141,6 +2156,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       set({
         pregenActiveJobId: id,
         pregenError: null,
+        projectDirty: true,
         project: {
           ...get().project,
           pregen: { ...pregen, spec, versions: pushVersion(pregen.versions, job) },
@@ -2323,6 +2339,81 @@ export const useAppStore = create<AppState>()((set, get) => {
       if (!version) return;
       get().setPregenSpec(version.spec);
       set({ status: "Параметры версии подставлены в форму" });
+    },
+
+    deletePregenVersion: (id) => {
+      // Активное задание не удаляем — сначала отменить (UI скрывает кнопку).
+      if (get().pregenActiveJobId === id) return;
+      const { project } = get();
+      const pg = project.pregen;
+      if (!pg) return;
+      const { versions, removed } = removeVersion(pg.versions, id);
+      if (!removed) return;
+      const contents = { ...pg.contents };
+      for (const a of removed.artifacts) delete contents[a.id];
+      set({
+        project: { ...project, pregen: { ...pg, versions, contents } },
+        projectDirty: true,
+        status: `Версия «${removed.spec.name}» (${removed.seed}) удалена`,
+      });
+    },
+
+    renamePregenVersion: (id, name) => {
+      const { project } = get();
+      const pg = project.pregen;
+      if (!pg) return;
+      const versions = renameVersion(pg.versions, id, name);
+      if (versions !== pg.versions) {
+        set({ project: { ...project, pregen: { ...pg, versions } }, projectDirty: true });
+      }
+    },
+
+    createMapFromPregenVersion: (id) => {
+      const { project } = get();
+      const pg = project.pregen;
+      const version = pg?.versions.find((v) => v.id === id);
+      if (!pg || !version) return;
+      const art = version.artifacts.find((a) => a.name === "final_map.png");
+      const dataUrl = art ? pg.contents?.[art.id] : undefined;
+      if (!art || !dataUrl || !dataUrl.startsWith("data:image")) {
+        set({ status: "У этой версии нет итоговой карты (final_map.png)" });
+        return;
+      }
+      const naturalWidth = Math.max(1, version.spec.output.widthPx);
+      const naturalHeight = Math.max(1, version.spec.output.heightPx);
+      const worldWidth = 1600;
+      const worldHeight = worldWidth * (naturalHeight / naturalWidth);
+      const ts = new Date().toISOString();
+      const name = version.spec.name.trim() || "Карта из версии";
+      // Маркер в центре глобальной карты + дочерняя карта с итогом подложкой.
+      const loc = addLocation(project, project.rootMapId, 0, 0);
+      let next = renameMap(loc.project, loc.mapId, name);
+      next = renameMarker(next, project.rootMapId, loc.entityId, name);
+      next = setMapUnderlay(next, loc.mapId, {
+        dataUrl,
+        name: `Итоговая карта «${name}» (${version.seed})`,
+        naturalWidth,
+        naturalHeight,
+        opacity: 0.7,
+        visible: true,
+        playerVisible: false,
+        x: -worldWidth / 2,
+        y: -worldHeight / 2,
+        worldWidth,
+        worldHeight,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+      apply(
+        next,
+        {
+          operationType: "marker.created",
+          description: `Карта «${name}» создана из версии прегенерации`,
+          mapId: project.rootMapId,
+          entityId: loc.entityId,
+        },
+        "Карта создана из версии: маркер в центре глобальной карты",
+      );
     },
 
     checkImageModelConnection: async () => {
@@ -2867,6 +2958,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       set({
         project,
         projectPath: null,
+        projectDirty: false,
         activeMapId: project.rootMapId,
         selectedEntityId: null,
         selectedPrimitiveIds: [],
@@ -3589,7 +3681,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       const { project } = get();
       const next = renameProject(project, title);
       if (next !== project) {
-        set({ project: next, status: "Проект переименован" });
+        set({ project: next, projectDirty: true, status: "Проект переименован" });
       }
     },
 
@@ -3659,7 +3751,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       const { project, history } = get();
       try {
         const path = await storage.saveToFile(project, history);
-        set({ projectPath: path });
+        set({ projectPath: path, projectDirty: false });
         withBranchGuard(() => {
           recordOnly(
             { operationType: "project.saved", description: `Проект «${project.title}» сохранён` },
@@ -3676,7 +3768,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       const { project, projectPath, history } = get();
       try {
         const path = await storage.saveToFile(project, history, projectPath ?? undefined);
-        set({ projectPath: path });
+        set({ projectPath: path, projectDirty: false });
         withBranchGuard(() => {
           recordOnly(
             { operationType: "project.saved", description: `Проект «${project.title}» сохранён` },
@@ -3707,6 +3799,7 @@ export const useAppStore = create<AppState>()((set, get) => {
         set({
           project,
           projectPath: path,
+          projectDirty: false,
           history,
           ...clean,
           selectedEntityId: null,
@@ -3754,6 +3847,7 @@ export async function initApp(): Promise<void> {
       })();
       useAppStore.setState({
         project,
+        projectDirty: false,
         history,
         activeMapId: project.maps[activeMapId] ? activeMapId : project.rootMapId,
         status: loadedHistory

@@ -24,14 +24,35 @@ export default function ContextBar() {
 
   let text: string;
   switch (tool) {
+    case "select":
+      text = "Выбор: клик — выделить · рамка — мультивыделение · Shift+клик — добавить к выбору · Delete — удалить выбранное";
+      break;
+    case "point":
+      text = "Точка: клик ставит точку (T)";
+      break;
+    case "line":
+      text = "Линия: клики ставят точки · Enter или двойной клик — завершить · Esc — отменить";
+      break;
+    case "area":
+      text = "Область: клики ставят вершины · Enter, двойной клик или клик по первой вершине — завершить · Esc — отменить";
+      break;
+    case "pen":
+      text = "Перо: зажмите и ведите для свободной линии · Esc — отменить";
+      break;
+    case "label":
+      text = "Подпись: клик по холсту открывает поле текста";
+      break;
+    case "add-location":
+      text = "Локация: клик создаёт маркер и дочернюю карту (M)";
+      break;
     case "fog":
       text = `Туман: ${fogReveal ? "раскрыть" : "скрыть"} (Alt — наоборот) · радиус ${fogRadius} · ${fogCategories.join(", ")}`;
       break;
     case "battle":
       text =
         battleMode === "copy"
-          ? "Баттл: копировать регион — выделите рамкой"
-          : `Баттл: поле боя ${battleGen.size.width}×${battleGen.size.height} ед. (${toKm(battleGen.size.width)} × ${toKm(battleGen.size.height)}) — клик: центр, рамка: область`;
+          ? "Поле боя: копировать регион — выделите рамкой"
+          : `Поле боя ${battleGen.size.width}×${battleGen.size.height} ед. (${toKm(battleGen.size.width)} × ${toKm(battleGen.size.height)}) — клик: центр, рамка: область`;
       break;
     case "ruler": {
       const total = pathLength(rulerPoints);
@@ -41,6 +62,9 @@ export default function ContextBar() {
           : "Рулетка: клики ставят точки измерения";
       break;
     }
+    case "delete":
+      text = "Удаление: клик — объект под курсором · рамка — всё внутри области";
+      break;
     default:
       return null;
   }

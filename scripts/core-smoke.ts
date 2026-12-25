@@ -102,7 +102,8 @@ import {
 import { projectForPlayer, clipPrimitiveForPlayer } from "../src/core/projection";
 import { clipByFogMask, clipPolygonToRect, clipPolylineToRect, revealedRectsForBBox } from "../src/core/fogClip";
 import { assertSafeArtifactName, buildProvenanceJson, buildRequestJson, PLACEHOLDER_PNG_DATAURL } from "../src/core/pregen/artifacts";
-import { createJob, markInterrupted, pushVersion } from "../src/core/pregen/jobs";
+import { createJob, markInterrupted, pushVersion, removeVersion, renameVersion } from "../src/core/pregen/jobs";
+import { HOTKEYS, hotkeysByContext, validateHotkeys } from "../src/core/ui/hotkeys";
 import { bytesToBase64, runPipeline } from "../src/core/pregen/pipeline";
 import { demToRgba } from "../src/core/pregen/demPreview";
 import { tryValidatePregen } from "../src/core/pregen/persist";
@@ -4927,6 +4928,66 @@ const buildShpFixture = (): Uint8Array => {
   assert(gjOff.features.every((f) => f.properties.name === null), "ит.28: namesEnabled=false — name null (поведение 25–27)");
   const ssOff = JSON.parse(resOff.contents[resOff.version.artifacts.find((a) => a.name === "settlements_stats.json")!.id]) as { namesAssigned: number | null };
   assert(ssOff.namesAssigned === null, "ит.28: выключено — namesAssigned null");
+}
+
+// --- Итерация 29 (UI/UX): реестр хоткеев, удаление/переименование версий ---
+// 79.1 Реестр горячих клавиш валиден и сгруппирован
+{
+  const problems = validateHotkeys();
+  assert(problems.length === 0, `ит.29: реестр горячих клавиш валиден (${problems.join("; ")})`);
+  const groups = hotkeysByContext();
+  assert(groups.length >= 4, "ит.29: разделы справки сгруппированы");
+  assert(groups.every(([, list]) => list.length > 0), "ит.29: в каждом разделе есть клавиши");
+  assert(HOTKEYS.some((h) => h.keys === "F1"), "ит.29: справка по F1 есть в реестре");
+  assert(HOTKEYS.some((h) => h.keys === "Ctrl+S"), "ит.29: сохранение по Ctrl+S есть в реестре");
+}
+// 79.2 validateHotkeys ловит дубли и пустые поля
+{
+  const bad = [
+    { keys: "X", action: "первое", context: "Общее" as const },
+    { keys: "X", action: "второе", context: "Общее" as const },
+    { keys: " ", action: "третье", context: "Общее" as const },
+  ];
+  const problems = validateHotkeys(bad);
+  assert(problems.length === 2, "ит.29: валидатор реестра находит дубль и пустое сочетание");
+}
+// 79.3 removeVersion: удаляет цель, порядок и вход сохраняются
+{
+  const spec = defaultMapSpec();
+  const a = createJob("pg-1-a", spec, "a", "2026-01-01T00:00:00Z");
+  const b = createJob("pg-2-b", spec, "b", "2026-01-01T00:00:01Z");
+  const c = createJob("pg-3-c", spec, "c", "2026-01-01T00:00:02Z");
+  const list = [a, b, c];
+  const { versions, removed } = removeVersion(list, "pg-2-b");
+  assert(removed?.id === "pg-2-b", "ит.29: removeVersion вернул удалённую версию");
+  assert(versions.length === 2 && versions[0].id === "pg-1-a" && versions[1].id === "pg-3-c", "ит.29: порядок остальных версий сохранён");
+  assert(list.length === 3, "ит.29: входной список версий не мутируется");
+  const again = removeVersion(list, "pg-404");
+  assert(again.removed === null && again.versions === list, "ит.29: несуществующий id — список без изменений");
+}
+// 79.4 renameVersion: тримминг, иммутабельность, пустое имя игнорируется
+{
+  const spec = defaultMapSpec();
+  const v = createJob("pg-1-a", { ...spec, name: "Старое" }, "a", "2026-01-01T00:00:00Z");
+  const renamed = renameVersion([v], "pg-1-a", "  Новое  ");
+  assert(renamed[0].spec.name === "Новое", "ит.29: имя версии обновлено с триммингом");
+  assert(v.spec.name === "Старое", "ит.29: исходная версия не мутирована");
+  const same = renameVersion([v], "pg-1-a", "   ");
+  assert(same[0] === v && same === same, "ит.29: пустое имя — список без изменений");
+  const other = renameVersion([v], "pg-404", "Новое");
+  assert(other[0] === v, "ит.29: чужой id — версия не тронута");
+}
+// 79.5 Чистка contents при удалении версии (логика стора): только её артефакты
+{
+  const spec = defaultMapSpec();
+  const v1 = { ...createJob("pg-1-a", spec, "a", "t"), artifacts: [{ id: "art-1", name: "final_map.png", kind: "png" as const, size: 10 }] };
+  const v2 = { ...createJob("pg-2-b", spec, "b", "t"), artifacts: [{ id: "art-2", name: "dem_preview.png", kind: "png" as const, size: 10 }] };
+  const contents: Record<string, string> = { "art-1": "data:image/png;base64,AA==", "art-2": "data:image/png;base64,BB==" };
+  const { removed } = removeVersion([v1, v2], "pg-1-a");
+  const next = { ...contents };
+  for (const art of removed!.artifacts) delete next[art.id];
+  assert(!("art-1" in next) && "art-2" in next, "ит.29: contents очищен только от артефактов удалённой версии");
+  assert("art-1" in contents && "art-2" in contents, "ит.29: исходный contents не мутирован");
 }
 
 console.log(`\nВсе ${passed} проверок пройдены`);

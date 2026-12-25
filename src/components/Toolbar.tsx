@@ -54,7 +54,7 @@ const TOOLS: { id: Tool; label: string; title: string }[] = [
   { id: "add-location", label: "Локация", title: "Клик по холсту создаёт маркер и дочернюю карту (M)" },
   { id: "fog", label: "Туман", title: "Кисть тумана войны (F): раскрыть/скрыть области по категориям" },
   { id: "ruler", label: "Рулетка", title: "Измерение расстояний (R): клики ставят точки, Esc — очистить. Видно только мастеру" },
-  { id: "battle", label: "Баттл", title: "Поле боя (G): копировать регион или сгенерировать" },
+  { id: "battle", label: "Поле боя", title: "Поле боя (G): копировать регион или сгенерировать" },
   { id: "delete", label: "Удаление", title: "Клик — удалить объект под курсором; рамка — удалить всё внутри (попадание: вершина или bbox примитива, центр маркера/токена)" },
 ];
 
@@ -124,6 +124,42 @@ export default function Toolbar() {
   );
   const canPaste = useAppStore((s) => s.clipboard !== null);
   const tool = useAppStore((s) => s.tool);
+  // Сводка «что видит игрок» по активной карте (итерация 29, P2.9).
+  const playerSummary = useAppStore((s) => {
+    if (!s.playerWindowOpen) return null;
+    const map = s.project.maps[s.activeMapId];
+    if (!map) return null;
+    const underlay = map.underlay
+      ? map.underlay.playerVisible === true
+        ? "подложка видна"
+        : "подложка скрыта"
+      : "без подложки";
+    const categoryLabels = {
+      landscape: "ландшафт",
+      topography: "топография",
+      objects: "объекты",
+    } as const;
+    const fogActive = map.fog
+      ? (["landscape", "topography", "objects"] as const)
+          .filter((c) => {
+            const m = map.fog![c];
+            return m.inverted || m.tiles.length > 0;
+          })
+          .map((c) => categoryLabels[c])
+      : [];
+    const tokensAll = map.tokens ?? [];
+    const visibleTokens = tokensAll.filter((t) => t.playerVisible !== false).length;
+    const hiddenCount =
+      map.entities.filter((e) => e.playerVisible === false).length +
+      map.primitives.filter((p) => p.playerVisible === false).length +
+      tokensAll.filter((t) => t.playerVisible === false).length;
+    return (
+      `Что видит игрок (активная карта «${map.name}»): ${underlay}` +
+      ` · туман: ${fogActive.length > 0 ? fogActive.join(", ") : "нет (всё раскрыто)"}` +
+      ` · токенов видно: ${visibleTokens} из ${tokensAll.length}` +
+      (hiddenCount > 0 ? ` · скрыто объектов: ${hiddenCount}` : "")
+    );
+  });
   const [confirmNew, setConfirmNew] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [primitivesOpen, setPrimitivesOpen] = useState(false);
@@ -151,6 +187,7 @@ export default function Toolbar() {
             { label: "Сохранить", onClick: () => void store.saveProject() },
             { label: "Сохранить как…", onClick: () => void store.saveProjectAs() },
             { label: "Экспорт PNG…", onClick: () => setExportOpen(true) },
+            { label: "Горячие клавиши (F1)", onClick: () => store.setHotkeysOpen(true) },
             { label: canPaste ? "Вставить (Ctrl+V)" : "Вставить", disabled: !canPaste, onClick: () => store.pastePrimitive() },
           ]}
         />
@@ -177,7 +214,7 @@ export default function Toolbar() {
           Окно игрока
         </button>
         {playerWindowOpen && (
-          <span className="broadcast-indicator" title="Трансляция в окно игрока активна">
+          <span className="broadcast-indicator" title={playerSummary ?? "Трансляция в окно игрока активна"}>
             ● трансляция
           </span>
         )}

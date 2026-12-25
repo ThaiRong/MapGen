@@ -7,8 +7,8 @@ import PregenPanel from "./PregenPanel";
 
 const TABS = [
   { id: "inspector", label: "Инспектор" },
-  { id: "generation", label: "Генерация" },
-  { id: "pregen", label: "Прегенерация" },
+  { id: "generation", label: "Быстрая местность" },
+  { id: "pregen", label: "Карты (MapForge)" },
   { id: "history", label: "История" },
 ] as const;
 
@@ -55,7 +55,8 @@ export default function RightColumn() {
       <div className="right-column collapsed">
         <button
           className="mini expand-tab"
-          title="Развернуть панель (Инспектор / Генерация / История)"
+          title="Развернуть панель"
+          aria-label="Развернуть панель"
           onClick={toggle}
         >
           ◀
@@ -86,7 +87,7 @@ export default function RightColumn() {
             </button>
           ))}
         </div>
-        <button className="mini" title="Свернуть панель" onClick={toggle}>
+        <button className="mini" title="Свернуть панель" aria-label="Свернуть панель" onClick={toggle}>
           ▶
         </button>
       </div>

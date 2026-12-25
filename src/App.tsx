@@ -10,6 +10,7 @@ import CanvasView from "./components/CanvasView";
 import RightColumn from "./components/RightColumn";
 import StatusBar from "./components/StatusBar";
 import ConfirmDialog from "./components/ConfirmDialog";
+import HotkeysDialog from "./components/HotkeysDialog";
 
 export default function App() {
   const branchConfirm = useAppStore((s) => s.branchConfirm);
@@ -54,6 +55,8 @@ export default function App() {
   });
   const confirmBattleConversion = useAppStore((s) => s.confirmBattleConversion);
   const cancelBattleConversion = useAppStore((s) => s.cancelBattleConversion);
+  const hotkeysOpen = useAppStore((s) => s.hotkeysOpen);
+  const setHotkeysOpen = useAppStore((s) => s.setHotkeysOpen);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -74,6 +77,19 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
         e.preventDefault();
         useAppStore.getState().redoChange();
+        return;
+      }
+      // Справка по горячим клавишам (итерация 29): работает и из полей ввода.
+      if (e.key === "F1") {
+        e.preventDefault();
+        const s = useAppStore.getState();
+        s.setHotkeysOpen(!s.hotkeysOpen);
+        return;
+      }
+      // Сохранение проекта (итерация 29): привычное Ctrl+S.
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void useAppStore.getState().saveProject();
         return;
       }
       if (typing) return;
@@ -248,6 +264,7 @@ export default function App() {
         <RightColumn />
       </div>
       <StatusBar />
+      <HotkeysDialog open={hotkeysOpen} onClose={() => setHotkeysOpen(false)} />
       <Toasts />
       <GroupDeleteDialog />
       <AreaDeleteDialog />

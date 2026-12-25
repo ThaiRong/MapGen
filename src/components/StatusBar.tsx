@@ -8,7 +8,9 @@ export default function StatusBar() {
   const viewZoom = useAppStore((s) => s.viewZoom);
   const mapName = useAppStore((s) => s.project.maps[s.activeMapId]?.name ?? "—");
   const projectTitle = useAppStore((s) => s.project.title);
+  const projectDirty = useAppStore((s) => s.projectDirty);
   const renameProjectTitle = useAppStore((s) => s.renameProjectTitle);
+  const requestCameraZoom100 = useAppStore((s) => s.requestCameraZoom100);
   const minimapVisible = useAppStore((s) => s.minimapVisible);
   const toggleMinimap = useAppStore((s) => s.toggleMinimap);
   const uiScale = useAppStore((s) => s.uiScale);
@@ -32,15 +34,33 @@ export default function StatusBar() {
         type="text"
         key={projectTitle}
         defaultValue={projectTitle}
-        title="Название проекта"
+        title="Название проекта (редактируется, Enter — применить)"
         onBlur={(e) => renameProjectTitle(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") (e.target as HTMLInputElement).blur();
         }}
       />
+      <span
+        className="hint"
+        title={projectDirty ? "Есть несохранённые изменения (Ctrl+S — сохранить)" : "Все изменения сохранены"}
+        style={projectDirty ? { color: "var(--warning, #e5c07b)" } : undefined}
+      >
+        {projectDirty ? "● изменён" : "○ сохранён"}
+      </span>
       <span>Карта: {mapName}</span>
       {cursor && <span>{coordText}</span>}
-      <span>Масштаб: {Math.round(viewZoom * 100)}%</span>
+      <span
+        className="status-zoom"
+        role="button"
+        tabIndex={0}
+        title="Масштаб вида. Клик — сброс к 100% (Ctrl+1); Ctrl+0 — вписать карту"
+        onClick={() => requestCameraZoom100()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") requestCameraZoom100();
+        }}
+      >
+        Масштаб: {Math.round(viewZoom * 100)}%
+      </span>
       <button
         className={`mini${minimapVisible ? " active" : ""}`}
         title="Мини-карта: показать/скрыть обзорный уголок (состояние сохраняется)"
