@@ -141,6 +141,12 @@ import {
   SourcesError,
   validatePackManifest,
 } from "../src/core/pregen/sources";
+import {
+  coastProfileFromPolylines,
+  parseShpPolylines,
+  STRUCTURE_ALGO_VERSION,
+} from "../src/core/pregen/structure";
+import type { CoastlineProfile } from "../src/core/pregen/structure";
 import { readGeotiffFloat32, writeGeotiffFloat32 } from "../src/core/pregen/geotiff";
 import {
   placeSettlements,
@@ -4608,6 +4614,226 @@ const WATER_DEFAULT = { landWaterRatio: 0.3, lakeShare: 0, riverDensity: 0.5, ca
   const res = await runMock(defaultMapSpec(), "seed-refs-empty");
   const prov = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "provenance.json")!.id]) as { references: unknown[] };
   assert(prov.references.length === 0, "ит.26: пустой stylePackIds — references пуст");
+}
+
+/* ---------- Итерация 27: structure-паки (shp, профиль береговой линии) ---------- */
+
+/** Синтетический shapefile: PolyLine (тип 3), 2 части (2 + 3 точки). */
+const buildShpFixture = (): Uint8Array => {
+  const points = [
+    { x: 30, y: 59 },
+    { x: 31, y: 59.5 },
+    { x: 32, y: 60 },
+    { x: 32.5, y: 60.2 },
+    { x: 33, y: 60 },
+  ];
+  const content = 4 + 32 + 4 + 4 + 2 * 4 + points.length * 16;
+  const total = 100 + 8 + content;
+  const buf = new ArrayBuffer(total);
+  const v = new DataView(buf);
+  v.setInt32(0, 9994, false);
+  v.setInt32(24, 1000, true);
+  v.setInt32(28, total / 2, true);
+  v.setInt32(32, 3, true);
+  let o = 100;
+  v.setInt32(o, 1, false);
+  v.setInt32(o + 4, content / 2, false);
+  o += 8;
+  v.setInt32(o, 3, true);
+  o += 4 + 32; // тип + box
+  v.setInt32(o, 2, true);
+  o += 4;
+  v.setInt32(o, points.length, true);
+  o += 4;
+  v.setInt32(o, 0, true);
+  o += 4;
+  v.setInt32(o, 2, true);
+  o += 4;
+  for (const p of points) {
+    v.setFloat64(o, p.x, true);
+    v.setFloat64(o + 8, p.y, true);
+    o += 16;
+  }
+  return new Uint8Array(buf);
+};
+
+// 77.1 Парсинг fixture: 2 полилинии, точки и координаты совпадают
+{
+  const parsed = parseShpPolylines(buildShpFixture());
+  assert(parsed.polylines.length === 2, "ит.27: shp — две полилинии из двух частей");
+  assert(parsed.polylines[0].points.length === 2 && parsed.polylines[1].points.length === 3, "ит.27: shp — размеры частей");
+  const p = parsed.polylines[1].points[1];
+  assert(Math.abs(p.x - 32.5) < 1e-9 && Math.abs(p.y - 60.2) < 1e-9, "ит.27: shp — координаты точек");
+  assert(parsed.warnings.length === 0, "ит.27: shp — без предупреждений на валидном файле");
+}
+// 77.2 Усечённый файл → SourcesError
+{
+  const full = buildShpFixture();
+  let thrown = false;
+  try {
+    parseShpPolylines(full.slice(0, full.length - 20));
+  } catch (error) {
+    thrown = error instanceof SourcesError;
+  }
+  assert(thrown, "ит.27: усечённый shp — SourcesError");
+}
+// 77.3 Неподдерживаемый тип записи (Point = 1) пропускается с предупреждением
+{
+  const content = 4 + 16;
+  const total = 100 + 8 + content;
+  const buf = new ArrayBuffer(total);
+  const v = new DataView(buf);
+  v.setInt32(0, 9994, false);
+  v.setInt32(24, 1000, true);
+  v.setInt32(28, total / 2, true);
+  v.setInt32(32, 1, true);
+  let o = 100;
+  v.setInt32(o, 1, false);
+  v.setInt32(o + 4, content / 2, false);
+  o += 8;
+  v.setInt32(o, 1, true);
+  o += 4;
+  v.setFloat64(o, 30, true);
+  v.setFloat64(o + 8, 59, true);
+  const parsed = parseShpPolylines(new Uint8Array(buf));
+  assert(parsed.polylines.length === 0, "ит.27: Point-запись пропущена");
+  assert(parsed.warnings.length > 0, "ит.27: Point-запись — предупреждение");
+}
+// 77.4 Профиль: детерминизм; зигзаг изрезаннее прямой; вырожденный ввод → null
+{
+  const straight = [{ points: Array.from({ length: 20 }, (_, i) => ({ x: i * 0.01, y: 60 })) }];
+  const zigzag = [
+    {
+      points: Array.from({ length: 200 }, (_, i) => ({ x: i * 0.001, y: 60 + (i % 2 === 0 ? 0.005 : -0.005) })),
+    },
+  ];
+  const a = coastProfileFromPolylines(zigzag);
+  const b = coastProfileFromPolylines(zigzag);
+  assert(a.profile !== null && b.profile !== null, "ит.27: профиль зигзага построен");
+  assert(
+    JSON.stringify(a.profile) === JSON.stringify(b.profile),
+    "ит.27: профиль детерминирован",
+  );
+  assert(a.profile!.detailAmplitudeKm > 0, "ит.27: амплитуда зигзага > 0");
+  const flat = coastProfileFromPolylines(straight);
+  assert(flat.profile !== null, "ит.27: профиль прямой построен (вырожденный, с предупреждением)");
+  assert(flat.profile!.jaggedness < a.profile!.jaggedness, "ит.27: зигзаг изрезаннее прямой");
+  const empty = coastProfileFromPolylines([]);
+  assert(empty.profile === null && empty.warnings.length > 0, "ит.27: пустой ввод → null + предупреждение");
+  const short = coastProfileFromPolylines([{ points: [{ x: 0, y: 0 }, { x: 1, y: 1 }] }]);
+  assert(short.profile === null, "ит.27: полилиния короче 3 точек → null");
+}
+// 77.5 Спека: дефолт (миграция), валидный id, лимит 4, формат id
+{
+  const migrated = validateMapSpec({ ...defaultMapSpec(), references: { stylePackIds: ["p1"] } });
+  assert(migrated.references.structurePackIds.length === 0, "ит.27: structurePackIds по умолчанию пуст (миграция)");
+  assert(migrated.references.stylePackIds[0] === "p1", "ит.27: stylePackIds миграцией не трогается");
+  const s2 = defaultMapSpec();
+  s2.references.structurePackIds = ["naturalearth-physical-10m"];
+  assert(validateMapSpec(s2).references.structurePackIds[0] === "naturalearth-physical-10m", "ит.27: валидный structure-id проходит");
+  let tooMany = false;
+  try {
+    const s3 = defaultMapSpec();
+    s3.references.structurePackIds = ["p1", "p2", "p3", "p4", "p5"];
+    validateMapSpec(s3);
+  } catch {
+    tooMany = true;
+  }
+  assert(tooMany, "ит.27: больше 4 structure-паков отклоняется");
+}
+// 77.6 generateDem + профиль: детерминизм, влияние, допуски, без профиля — как раньше
+{
+  const profile: CoastlineProfile = {
+    referenceLengthKm: 1000,
+    detailAmplitudeKm: 2,
+    dominantScaleKm: 5,
+    jaggedness: 1,
+    polylinesUsed: 10,
+    warnings: [],
+  };
+  const a = generateDem(demSpec(), "seed-struct", undefined, profile);
+  const b = generateDem(demSpec(), "seed-struct", undefined, profile);
+  let same = a.dem.length === b.dem.length;
+  for (let i = 0; same && i < a.dem.length; i += 1) if (a.dem[i] !== b.dem[i]) same = false;
+  assert(same, "ит.27: профиль + seed — побайтово тот же DEM");
+  const plain = generateDem(demSpec(), "seed-struct");
+  assert(a.dem.length === plain.dem.length, "ит.27: размер DEM без изменений");
+  let diff = 0;
+  for (let i = 0; i < a.dem.length; i += 1) if (a.dem[i] !== plain.dem[i]) diff += 1;
+  assert(diff > 0, "ит.27: профиль меняет карту");
+  assert(Math.abs(a.stats.waterShare - plain.stats.waterShare) <= 0.05, "ит.27: доля воды в допуске 5 п.п.");
+  assert(a.stats.elevationError !== null && a.stats.elevationError <= 0.005, "ит.27: максимум суши по-прежнему нормируется");
+  assertDemFinite(a.dem);
+  const explicitNull = generateDem(demSpec(), "seed-struct", undefined, null);
+  let sameNull = true;
+  for (let i = 0; i < plain.dem.length; i += 1) if (plain.dem[i] !== explicitNull.dem[i]) sameNull = false;
+  assert(sameNull, "ит.27: structure = null — побайтово поведение итераций 20–26");
+}
+// 77.7 Полный прогон: structure-референс доходит до DEM, артефакты и provenance
+{
+  const spec = defaultMapSpec();
+  spec.references.structurePackIds = ["s1"];
+  const small = { ...spec, output: { ...spec.output, internalGridMax: 256 } };
+  const job = createJob("pg-test-struct", small, "seed-struct-pipe", "2026-12-21T00:00:00.000Z");
+  const packManifest = validatePackManifest({
+    id: "s1",
+    name: "Структура 1",
+    version: "1.0.0",
+    kind: "structure",
+    licenseNote: "Public domain",
+    attribution: "Made with Natural Earth",
+    homepage: "",
+    files: ["coast.shp"],
+    source: { type: "folder" },
+  });
+  let hookCalls = 0;
+  const res = await runPipeline(job, {
+    onUpdate: () => {},
+    shouldAbort: () => false,
+    sleep: () => Promise.resolve(),
+    now: () => "2026-12-21T00:00:01.000Z",
+    encodePng: (rgba, w, h) => `data:image/png;fake,${w}x${h}:${rgba.length}`,
+    loadStructureReference: (packIds) => {
+      hookCalls += 1;
+      assert(packIds.length === 1 && packIds[0] === "s1", "ит.27: хук получил включённые structure-паки");
+      return Promise.resolve({
+        files: [{ packId: "s1", name: "coast.shp", bytes: buildShpFixture() }],
+        packs: [packManifest],
+        warnings: [],
+      });
+    },
+  });
+  assert(hookCalls === 1, "ит.27: загрузчик structure вызван один раз");
+  const statsArtifact = res.version.artifacts.find((a2) => a2.name === "structure_stats.json");
+  assert(statsArtifact !== undefined, "ит.27: артефакт structure_stats.json создан");
+  const stats = JSON.parse(res.contents[statsArtifact!.id]) as {
+    algoVersion: string;
+    packIds: string[];
+    profile: { jaggedness: number; polylinesUsed: number };
+  };
+  assert(stats.algoVersion === STRUCTURE_ALGO_VERSION, "ит.27: версия алгоритма в structure_stats.json");
+  assert(stats.packIds[0] === "s1" && stats.profile.polylinesUsed > 0, "ит.27: профиль применён из пака s1");
+  const prov = JSON.parse(res.contents[res.version.artifacts.find((a2) => a2.name === "provenance.json")!.id]) as {
+    references: { id: string; kind: string; filesUsed: string[] }[];
+  };
+  assert(
+    prov.references.length === 1 && prov.references[0].id === "s1" && prov.references[0].kind === "structure",
+    "ит.27: provenance содержит structure-пак",
+  );
+  assert(prov.references[0].filesUsed[0] === "coast.shp", "ит.27: provenance содержит использованный .shp");
+}
+// 77.8 Без хука при включённых structure-паках — предупреждение, генерация завершается
+{
+  const spec = defaultMapSpec();
+  spec.references.structurePackIds = ["s1"];
+  const res = await runMock(spec, "seed-struct-nohook");
+  assert(
+    res.version.warnings.some((w) => w.includes("загрузчик структурных паков не подключён")),
+    "ит.27: предупреждение о неподключённом загрузчике structure",
+  );
+  assert(res.version.artifacts.every((a) => a.name !== "structure_stats.json"), "ит.27: без хука structure_stats.json не создаётся");
+  const prov = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "provenance.json")!.id]) as { references: unknown[] };
+  assert(prov.references.length === 0, "ит.27: без применённых structure-референсов блок references пуст");
 }
 
 console.log(`\nВсе ${passed} проверок пройдены`);

@@ -141,10 +141,12 @@ export interface AiSettings {
   useControlImages: boolean;
 }
 
-/** Референс-паки (итерация 26, ТЗ §12): выбор пользователя в спеке. */
+/** Референс-паки (итерации 26–27, ТЗ §12): выбор пользователя в спеке. */
 export interface ReferencesSettings {
   /** Id включённых style-паков (реестр живёт на машине пользователя). */
   stylePackIds: string[];
+  /** Id включённых structure-паков (итерация 27: калибровка береговых линий). */
+  structurePackIds: string[];
 }
 
 export interface MapSpec {

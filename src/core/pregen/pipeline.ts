@@ -48,6 +48,12 @@ import type { AiImage, AIProvider, AIRequest, AIResult } from "./ai";
 import { referencesToProvenance } from "./sources";
 import type { ProvenanceReference, ReferencePackManifest } from "./sources";
 import {
+  coastProfileFromPolylines,
+  parseShpPolylines,
+  STRUCTURE_ALGO_VERSION,
+} from "./structure";
+import type { CoastlineProfile, Polyline } from "./structure";
+import {
   buildSketchMasks,
   classifyRgba,
   resizeMaskNearest,
@@ -97,6 +103,18 @@ export interface PipelineHooks {
    */
   loadStyleReference?: (packIds: string[]) => Promise<{
     images: (AiImage & { name: string; packId: string })[];
+    packs: ReferencePackManifest[];
+    warnings: string[];
+  }>;
+  /**
+   * Загрузчик структурных референсов (итерация 27, ТЗ §12): UI читает
+   * включённые паки из библиотеки и возвращает байты файлов (.shp),
+   * манифесты (для provenance) и предупреждения. Отсутствие хука при
+   * непустом structurePackIds — предупреждение, генерация продолжается
+   * без калибровки (поведение итераций 20–26).
+   */
+  loadStructureReference?: (packIds: string[]) => Promise<{
+    files: { packId: string; name: string; bytes: Uint8Array }[];
     packs: ReferencePackManifest[];
     warnings: string[];
   }>;
@@ -202,6 +220,8 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
   let settlementsResult: { points: SettlementPoint[]; stats: SettlementStats } | null = null;
   /** Фактически применённые style-референсы (итерация 26): для provenance. */
   let usedStyleRefs: { images: { name: string; packId: string }[]; packs: ReferencePackManifest[] } | null = null;
+  /** Фактически применённые structure-референсы (итерация 27): для provenance. */
+  let usedStructureRefs: { files: { name: string; packId: string }[]; packs: ReferencePackManifest[] } | null = null;
   /** Маски схемы, применённые на этапе terrain (для покрова в рендере). */
   let sketchMasksApplied: ReturnType<typeof buildSketchMasks> | undefined;
   const update = (next: GenerationVersion): void => {
@@ -212,18 +232,28 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
     if (hooks.shouldAbort()) throw new PipelineCancelled();
   };
   /**
-   * Блок references для provenance (итерация 26): только фактически
-   * применённые style-референсы. Читается в замыкании — сужения TS нет.
+   * Блок references для provenance (итерации 26–27): только фактически
+   * применённые паки (style и structure — в одном блоке). Читается в
+   * замыкании — сужения TS нет.
    */
   const buildReferencesBlock = (): ProvenanceReference[] | undefined => {
-    if (!usedStyleRefs) return undefined;
+    if (!usedStyleRefs && !usedStructureRefs) return undefined;
     const usedFilesByPack = new Map<string, string[]>();
-    for (const img of usedStyleRefs.images) {
-      const list = usedFilesByPack.get(img.packId) ?? [];
-      list.push(img.name);
-      usedFilesByPack.set(img.packId, list);
+    const packsById = new Map<string, ReferencePackManifest>();
+    const addFile = (packId: string, name: string): void => {
+      const list = usedFilesByPack.get(packId) ?? [];
+      list.push(name);
+      usedFilesByPack.set(packId, list);
+    };
+    if (usedStyleRefs) {
+      for (const pack of usedStyleRefs.packs) packsById.set(pack.id, pack);
+      for (const img of usedStyleRefs.images) addFile(img.packId, img.name);
     }
-    return referencesToProvenance(usedStyleRefs.packs, usedFilesByPack);
+    if (usedStructureRefs) {
+      for (const pack of usedStructureRefs.packs) packsById.set(pack.id, pack);
+      for (const file of usedStructureRefs.files) addFile(file.packId, file.name);
+    }
+    return referencesToProvenance([...packsById.values()], usedFilesByPack);
   };
   const addArtifact = (name: string, kind: "json" | "png" | "binary" | "placeholder", body: string, note?: string): void => {
     const artifact = makeArtifact(current.id, name, kind, body, note);
@@ -281,9 +311,71 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
         );
       }
     }
-    const result = generateDem(current.spec, current.seed, sketchMasks);
+    // Итерация 27: структурные референсы (береговые линии Natural
+    // Earth) калибруют мелкую детализацию DEM — характер линии берега,
+    // не географию. Необязательный источник (ТЗ §12): без хука/файлов
+    // — предупреждение, генерация идёт без калибровки.
+    let coastProfile: CoastlineProfile | null = null;
+    const structurePackIds = current.spec.references.structurePackIds;
+    if (structurePackIds.length > 0) {
+      if (!hooks.loadStructureReference) {
+        update(warn(current, "Референсы: загрузчик структурных паков не подключён, structure-референсы пропущены"));
+      } else {
+        const loaded = await hooks.loadStructureReference(structurePackIds);
+        for (const refWarning of loaded.warnings) {
+          update(warn(current, `Референсы: ${refWarning}`));
+        }
+        const polylines: Polyline[] = [];
+        const usedFiles: { name: string; packId: string }[] = [];
+        for (const file of loaded.files) {
+          if (!/\.shp$/i.test(file.name)) {
+            update(warn(current, `Референсы: «${file.name}» не читается (поддерживается .shp)`));
+            continue;
+          }
+          try {
+            const parsed = parseShpPolylines(file.bytes);
+            for (const parseWarning of parsed.warnings) {
+              update(warn(current, `Референсы (${file.name}): ${parseWarning}`));
+            }
+            polylines.push(...parsed.polylines);
+            usedFiles.push({ name: file.name, packId: file.packId });
+          } catch (error) {
+            update(
+              warn(
+                current,
+                `Референсы: «${file.name}» — ${error instanceof Error ? error.message : "ошибка чтения"}`,
+              ),
+            );
+          }
+        }
+        const profileResult = coastProfileFromPolylines(polylines);
+        for (const profileWarning of profileResult.warnings) {
+          update(warn(current, `Референсы: ${profileWarning}`));
+        }
+        coastProfile = profileResult.profile;
+        if (coastProfile) {
+          usedStructureRefs = { files: usedFiles, packs: loaded.packs };
+        }
+      }
+    }
+    const result = generateDem(current.spec, current.seed, sketchMasks, coastProfile);
     terrainResult = result;
     terrainStats = result.stats;
+    if (coastProfile) {
+      addArtifact(
+        "structure_stats.json",
+        "json",
+        JSON.stringify(
+          {
+            algoVersion: STRUCTURE_ALGO_VERSION,
+            packIds: structurePackIds,
+            profile: coastProfile,
+          },
+          null,
+          2,
+        ),
+      );
+    }
     const rgba = demToRgba(
       result.dem,
       result.waterMask,

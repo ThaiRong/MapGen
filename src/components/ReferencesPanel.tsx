@@ -43,7 +43,8 @@ export default function ReferencesPanel({ spec, patch }: { spec: MapSpec; patch:
   const [busy, setBusy] = useState(false);
   const [urlDraft, setUrlDraft] = useState("");
 
-  const enabled = spec.references.stylePackIds;
+  const enabledStyle = spec.references.stylePackIds;
+  const enabledStructure = spec.references.structurePackIds;
 
   const refresh = async (): Promise<void> => {
     try {
@@ -74,9 +75,14 @@ export default function ReferencesPanel({ spec, patch }: { spec: MapSpec; patch:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const toggle = (packId: string, on: boolean): void => {
-    const next = on ? [...enabled, packId] : enabled.filter((id) => id !== packId);
-    patch({ references: { stylePackIds: next } });
+  const toggle = (packId: string, kind: ReferencePackManifest["kind"], on: boolean): void => {
+    if (kind === "structure") {
+      const next = on ? [...enabledStructure, packId] : enabledStructure.filter((id) => id !== packId);
+      patch({ references: { ...spec.references, structurePackIds: next } });
+    } else {
+      const next = on ? [...enabledStyle, packId] : enabledStyle.filter((id) => id !== packId);
+      patch({ references: { ...spec.references, stylePackIds: next } });
+    }
   };
 
   const run = async (action: () => Promise<string | null>): Promise<void> => {
@@ -147,7 +153,8 @@ export default function ReferencesPanel({ spec, patch }: { spec: MapSpec; patch:
     if (!window.confirm(`Удалить пак «${pack.name}» с диска?`)) return;
     void run(async () => {
       await referenceDelete(pack.id);
-      if (enabled.includes(pack.id)) toggle(pack.id, false);
+      if (enabledStyle.includes(pack.id)) toggle(pack.id, "style", false);
+      if (enabledStructure.includes(pack.id)) toggle(pack.id, "structure", false);
       return `Пак «${pack.name}» удалён`;
     });
   };
@@ -173,21 +180,22 @@ export default function ReferencesPanel({ spec, patch }: { spec: MapSpec; patch:
         const isStyle = m.kind === "style";
         const installed = pack.status !== "builtin-not-downloaded";
         const hasImages = styleImageFiles(m).length > 0;
+        const checked = isStyle ? enabledStyle.includes(m.id) : enabledStructure.includes(m.id);
         return (
           <div key={m.id} className="field" style={{ borderTop: "1px solid var(--border, #444)", paddingTop: 4 }}>
             <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
               <input
                 type="checkbox"
-                disabled={!isStyle || !installed}
-                checked={enabled.includes(m.id)}
-                onChange={(e) => toggle(m.id, e.target.checked)}
+                disabled={!installed}
+                checked={checked}
+                onChange={(e) => toggle(m.id, m.kind, e.target.checked)}
               />
               <span>
                 <b>{m.name}</b> <span className="hint">v{m.version} · {statusLabel(pack)}</span>
               </span>
             </label>
             <div className="hint">
-              {m.kind === "structure" && "Структурный пак: применение — следующая итерация. "}
+              {isStyle ? "Стилевой референс (AI-стилизация). " : "Структура (береговые линии): калибрует изрезанность берега в рельефе. "}
               {isStyle && installed && !hasImages && "Нет загружаемых изображений .png/.jpg — при генерации будет пропущен. "}
               {m.licenseNote === "" ? "Лицензия не указана!" : m.licenseNote}
               {m.attribution && ` · ${m.attribution}`}

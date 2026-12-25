@@ -41,10 +41,18 @@ import { fbm2, ridgedFbm2 } from "../generation/noise";
 import { hashSeed } from "../generation/rng";
 import type { MapSpec } from "./types";
 import type { SketchGridMasks } from "./sketch";
+import type { CoastlineProfile } from "./structure";
 
 export const TERRAIN_ALGO_VERSION = "20.1";
 /** Допуск финальной нормализации максимума суши (0.5%). */
 export const ELEVATION_TOLERANCE = 0.005;
+/**
+ * Итерация 27: максимальное смещение поля детализации — доля от
+ * диапазона высот суши (эвристика ~2%): реальные данные калибруют
+ * амплитуду и масштаб мелкой фактуры у берега, не географию. Доля
+ * мала, чтобы не перекраивать состав суши/воды, заданный спекой.
+ */
+export const STRUCTURE_MAX_DISPLACEMENT_SHARE = 0.02;
 
 export interface DemStats {
   algoVersion: string;
@@ -138,8 +146,16 @@ export function demGridSize(spec: MapSpec): { width: number; height: number } {
  * Генерирует DEM по спецификации. Полностью водная карта допускается
  * только при water.allowAllWater (отсечено валидацией при ratio=1).
  * sketch (итерация 19) — маски схемы на сетке DEM; priority="mask".
+ * structure (итерация 27) — профиль изрезанности береговых линий из
+ * structure-паков: добавляет мелкое детальное поле к raw ДО порога
+ * воды. structure = null → побайтово поведение итераций 20–26.
  */
-export function generateDem(spec: MapSpec, seed: string, sketch?: SketchGridMasks): DemResult {
+export function generateDem(
+  spec: MapSpec,
+  seed: string,
+  sketch?: SketchGridMasks,
+  structure: CoastlineProfile | null = null,
+): DemResult {
   const { width, height } = demGridSize(spec);
   const cellSizeKm = spec.territory.widthKm / width;
 
@@ -166,6 +182,17 @@ export function generateDem(spec: MapSpec, seed: string, sketch?: SketchGridMask
   const n = width * height;
   const raw = new Float32Array(n);
   const mountainField = new Float32Array(n);
+  // Итерация 27: детальное поле от structure-профиля — частота от
+  // доминантного масштаба изрезанности (в ячейках), амплитуда — доля
+  // диапазона высот, масштабированная jaggedness. Добавляется к raw
+  // ДО порога, поэтому влияет на форму береговой линии; принудительные
+  // маски схемы от порога не зависят и приоритет сохраняют.
+  const structureDetail = structure
+    ? {
+        freq: 1 / Math.max(2, structure.dominantScaleKm / cellSizeKm),
+        amp: STRUCTURE_MAX_DISPLACEMENT_SHARE * landRange * structure.jaggedness,
+      }
+    : null;
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       // Domain warping: смещённые координаты для всех полей.
@@ -190,6 +217,11 @@ export function generateDem(spec: MapSpec, seed: string, sketch?: SketchGridMask
           ? ridgedFbm2(wx * mountainFreq, wy * mountainFreq, s + 505, octaves)
           : 0;
       raw[i] = plain * spec.relief.plainAmplitudeM + amp * reliefScale * spec.relief.strength * ridged * landRange;
+      if (structureDetail) {
+        // Несмещённые координаты: детальное поле не варпим, чтобы его
+        // масштаб точно соответствовал измеренному по реальным линиям.
+        raw[i] += (fbm2(x * structureDetail.freq, y * structureDetail.freq, s + 707, 3) - 0.5) * 2 * structureDetail.amp;
+      }
     }
   }
 

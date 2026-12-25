@@ -61,7 +61,7 @@ export function defaultMapSpec(): MapSpec {
       showNorthArrow: true,
     },
     ai: { enabled: false, provider: "mock", strength: 0.25, useControlImages: true },
-    references: { stylePackIds: [] },
+    references: { stylePackIds: [], structurePackIds: [] },
   };
 }
 
@@ -104,23 +104,32 @@ export function aspectMismatch(spec: MapSpec): boolean {
 
 const PACK_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
-/**
- * Референсы (итерация 26): блок необязателен — старые проекты без
- * него получают дефолт. Неизвестные id — НЕ ошибка: реестр паков
- * живёт на машине пользователя, отсутствие пака чинится
- * предупреждением на этапе AI, а не отказом запуска.
- */
-function validateReferences(raw: unknown): ReferencesSettings {
-  if (!isRecord(raw)) return { stylePackIds: [] };
-  if (raw.stylePackIds === undefined) return { stylePackIds: [] };
-  if (!Array.isArray(raw.stylePackIds)) fail("references.stylePackIds", "references.stylePackIds: ожидается список id паков");
-  if (raw.stylePackIds.length > 8) fail("references.stylePackIds", "Не больше 8 стилевых референс-паков");
-  const ids = raw.stylePackIds.map((v, i) => {
-    const s = str(v, `references.stylePackIds[${i}]`);
-    if (!PACK_ID_RE.test(s)) fail(`references.stylePackIds[${i}]`, "id пака: только латиница в нижнем регистре, цифры и дефис");
+function validatePackIdList(raw: unknown, field: string, max: number, labelRu: string): string[] {
+  if (!Array.isArray(raw)) fail(field, `${field}: ожидается список id паков`);
+  if (raw.length > max) fail(field, `Не больше ${max} ${labelRu} референс-паков`);
+  return raw.map((v, i) => {
+    const s = str(v, `${field}[${i}]`);
+    if (!PACK_ID_RE.test(s)) fail(`${field}[${i}]`, "id пака: только латиница в нижнем регистре, цифры и дефис");
     return s;
   });
-  return { stylePackIds: ids };
+}
+
+/**
+ * Референсы (итерации 26–27): блок необязателен — старые проекты без
+ * него (и без structurePackIds итерации 27) получают дефолт.
+ * Неизвестные id — НЕ ошибка: реестр паков живёт на машине
+ * пользователя, отсутствие пака чинится предупреждением на этапе
+ * применения, а не отказом запуска.
+ */
+function validateReferences(raw: unknown): ReferencesSettings {
+  if (!isRecord(raw)) return { stylePackIds: [], structurePackIds: [] };
+  const stylePackIds =
+    raw.stylePackIds === undefined ? [] : validatePackIdList(raw.stylePackIds, "references.stylePackIds", 8, "стилевых");
+  const structurePackIds =
+    raw.structurePackIds === undefined
+      ? []
+      : validatePackIdList(raw.structurePackIds, "references.structurePackIds", 4, "структурных");
+  return { stylePackIds, structurePackIds };
 }
 
 function validateBiome(raw: unknown, index: number): BiomeEntry {

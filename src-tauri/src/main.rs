@@ -23,6 +23,7 @@ fn main() {
             commands::reference_download,
             commands::reference_delete,
             commands::reference_read_image,
+            commands::reference_read_file,
         ])
         .setup(|app| {
             if let Ok(dir) = app.path().app_data_dir() {

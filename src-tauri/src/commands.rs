@@ -588,3 +588,36 @@ pub fn reference_read_image(pack_id: String, file_name: String) -> Result<Refere
         .map_err(|e| format!("Не удалось прочитать файл: {e}"))?;
     Ok(ReferenceImagePayload { base64: encode_base64(&bytes), mime: mime.to_string() })
 }
+
+/// ТЗ §12: лимит одного структурного файла (50 МБ).
+const MAX_REFERENCE_FILE_BYTES: u64 = 50 * 1024 * 1024;
+
+#[derive(serde::Serialize)]
+pub struct ReferenceFilePayload {
+    base64: String,
+}
+
+/// Чтение структурных данных пака (итерация 27): только разрешённые
+/// расширения, плоское имя без разделителей (path traversal
+/// отклоняется), лимит 50 МБ.
+#[tauri::command]
+pub fn reference_read_file(pack_id: String, file_name: String) -> Result<ReferenceFilePayload, String> {
+    if !valid_pack_id(&pack_id) {
+        return Err("id пака некорректен".to_string());
+    }
+    safe_file_name(&file_name)?;
+    let ext = file_name.rsplit('.').next().map(|e| e.to_ascii_lowercase());
+    let allowed = matches!(
+        ext.as_deref(),
+        Some("shp") | Some("shx") | Some("dbf") | Some("prj") | Some("json") | Some("geojson") | Some("txt") | Some("csv")
+    );
+    if !allowed {
+        return Err("Читаются только .shp/.shx/.dbf/.prj/.json/.geojson/.txt/.csv".to_string());
+    }
+    let bytes = fs::read(references_dir()?.join(&pack_id).join(&file_name))
+        .map_err(|e| format!("Не удалось прочитать файл: {e}"))?;
+    if bytes.len() as u64 > MAX_REFERENCE_FILE_BYTES {
+        return Err("Файл больше 50 МБ".to_string());
+    }
+    Ok(ReferenceFilePayload { base64: encode_base64(&bytes) })
+}

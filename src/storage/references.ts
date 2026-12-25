@@ -45,3 +45,12 @@ export function referenceDelete(id: string): Promise<void> {
 export function referenceReadImage(packId: string, fileName: string): Promise<ReferenceImagePayload> {
   return invoke<ReferenceImagePayload>("reference_read_image", { packId, fileName });
 }
+
+export interface ReferenceFilePayload {
+  base64: string;
+}
+
+/** Структурные файлы пака (итерация 27): .shp/.shx/.dbf/.prj/.json/.geojson/.txt/.csv, до 50 МБ. */
+export function referenceReadFile(packId: string, fileName: string): Promise<ReferenceFilePayload> {
+  return invoke<ReferenceFilePayload>("reference_read_file", { packId, fileName });
+}

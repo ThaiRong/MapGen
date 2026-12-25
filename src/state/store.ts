@@ -8,7 +8,7 @@ import { createJob, nextVersionId, pushVersion, replaceVersion } from "../core/p
 import { runPipeline } from "../core/pregen/pipeline";
 import { defaultMapSpec, validateMapSpec } from "../core/pregen/validate";
 import { styleImageFiles, validatePackManifest } from "../core/pregen/sources";
-import { referenceList, referenceReadImage } from "../storage/references";
+import { referenceList, referenceReadFile, referenceReadImage } from "../storage/references";
 import { SpecValidationError, type MapSpec, type PregenSketch } from "../core/pregen/types";
 import {
   addLegendType,
@@ -2239,6 +2239,58 @@ export const useAppStore = create<AppState>()((set, get) => {
             if (used) packs.push(manifest);
           }
           return { images, packs, warnings };
+        },
+        // Итерация 27: структурные референсы (.shp береговых линий) из
+        // библиотеки ~/.mapgen/references (ТЗ §12). Необязательный
+        // источник: отсутствие пака/файла — предупреждение, генерация
+        // продолжается без калибровки.
+        loadStructureReference: async (packIds) => {
+          const warnings: string[] = [];
+          const files: { packId: string; name: string; bytes: Uint8Array }[] = [];
+          const packs: ReturnType<typeof validatePackManifest>[] = [];
+          const entries = await referenceList();
+          const base64ToBytes = (base64: string): Uint8Array => {
+            const text = atob(base64);
+            const out = new Uint8Array(text.length);
+            for (let i = 0; i < text.length; i += 1) out[i] = text.charCodeAt(i);
+            return out;
+          };
+          for (const packId of packIds) {
+            const entry = entries.find((e) => e.id === packId);
+            if (!entry) {
+              warnings.push(`пак «${packId}» не найден, пропущен`);
+              continue;
+            }
+            if (entry.manifest === null) {
+              warnings.push(`манифест пака «${packId}» повреждён, пропущен`);
+              continue;
+            }
+            let manifest: ReturnType<typeof validatePackManifest>;
+            try {
+              manifest = validatePackManifest(JSON.parse(entry.manifest));
+            } catch {
+              warnings.push(`манифест пака «${packId}» невалиден, пропущен`);
+              continue;
+            }
+            const shpFiles = manifest.files.filter((f) => /\.shp$/i.test(f));
+            if (shpFiles.length === 0) {
+              warnings.push(`в паке «${manifest.name}» нет файлов .shp — пропущен`);
+              continue;
+            }
+            // До 4 shapefile на пак — ограничение памяти профиля.
+            let used = false;
+            for (const fileName of shpFiles.slice(0, 4)) {
+              try {
+                const payload = await referenceReadFile(packId, fileName);
+                files.push({ packId, name: fileName, bytes: base64ToBytes(payload.base64) });
+                used = true;
+              } catch {
+                warnings.push(`не удалось прочитать «${fileName}» пака «${packId}»`);
+              }
+            }
+            if (used) packs.push(manifest);
+          }
+          return { files, packs, warnings };
         },
       });
       {
