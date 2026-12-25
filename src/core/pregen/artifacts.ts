@@ -16,6 +16,7 @@ import type { ArtifactMeta, GenerationVersion, MapSpec } from "./types";
 import type { DemStats } from "./terrain";
 import type { HydrologyStats } from "./hydrology";
 import type { RenderResult } from "./renderer";
+import type { ProvenanceReference } from "./sources";
 
 /** Строгий шаблон имени артефакта: только безопасные символы. */
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
@@ -79,7 +80,7 @@ export function buildRequestJson(spec: MapSpec, seed: string): string {
  * нарочно: файл должен быть воспроизводим по seed (время — в метаданных
  * версии GenerationVersion.startedAt).
  */
-export function buildProvenanceJson(version: GenerationVersion): string {
+export function buildProvenanceJson(version: GenerationVersion, references?: ProvenanceReference[]): string {
   return JSON.stringify(
     {
       generator: PREGEN_VERSION,
@@ -88,7 +89,11 @@ export function buildProvenanceJson(version: GenerationVersion): string {
       warnings: version.warnings,
       artifacts: version.artifacts.map((a) => ({ name: a.name, kind: a.kind, size: a.size, note: a.note ?? null })),
       sources: [],
-      licenseNote: "внешние источники не использовались (offline, итерация 18)",
+      references: references && references.length > 0 ? references : [],
+      licenseNote:
+        references && references.length > 0
+          ? "использованы референс-паки пользователя — лицензии и attribution см. в блоке references"
+          : "внешние источники не использовались (offline, итерация 18)",
     },
     null,
     2,

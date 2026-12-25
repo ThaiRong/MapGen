@@ -258,3 +258,333 @@ pub fn load_autosave(app: AppHandle) -> Result<Option<String>, String> {
         Err(e) => Err(format!("Не удалось прочитать автосохранение: {e}")),
     }
 }
+
+
+/* ---------- Библиотека референс-паков: ~/.mapgen/references (ит.26, ТЗ §12) ---------- */
+
+/// Allowlist дублирует src/core/pregen/sources.ts: проверка нужна и на
+/// Rust-стороне — JS не доверяем (ТЗ §18, SSRF). Расширение — только
+/// правкой кода с обоснованием в обоих местах.
+const ALLOWED_DOWNLOAD_HOSTS: [&str; 2] = ["www.naturalearthdata.com", "naturalearth.s3.amazonaws.com"];
+/// ТЗ §12: max_download_mb.
+const MAX_DOWNLOAD_BYTES: u64 = 500 * 1024 * 1024;
+const DOWNLOAD_TIMEOUT_SECS: u64 = 60;
+
+fn references_dir() -> Result<PathBuf, String> {
+    let home = dirs::home_dir().ok_or("Не удалось определить домашнюю папку")?;
+    let dir = home.join(".mapgen").join("references");
+    fs::create_dir_all(&dir).map_err(|e| format!("Не удалось создать папку референсов: {e}"))?;
+    Ok(dir)
+}
+
+/// id пака: [a-z0-9][a-z0-9-]{0,63} (как PACK_ID_RE в ядре).
+fn valid_pack_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
+        return false;
+    }
+    bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
+/// Имя файла без разделителей и «..» — защита от path traversal.
+fn safe_file_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+        return Err(format!("Небезопасное имя файла: {name}"));
+    }
+    Ok(())
+}
+
+fn slugify_pack_id(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.to_lowercase().chars() {
+        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
+            out.push(ch);
+        } else if ch == '-' || ch == ' ' || ch == '_' || ch == '.' {
+            if !out.ends_with('-') && !out.is_empty() {
+                out.push('-');
+            }
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    let result = if trimmed.is_empty() { "pack" } else { trimmed };
+    result.chars().take(64).collect()
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let v = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHABET[(v >> 18) as usize & 63] as char);
+        out.push(ALPHABET[(v >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { ALPHABET[(v >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { ALPHABET[v as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferencePackEntry {
+    id: String,
+    /// None — манифест не читается/не JSON: UI помечает пак повреждённым.
+    manifest: Option<String>,
+}
+
+#[tauri::command]
+pub fn reference_list() -> Result<Vec<ReferencePackEntry>, String> {
+    let dir = references_dir()?;
+    let mut out = Vec::new();
+    let entries = fs::read_dir(&dir).map_err(|e| format!("Не удалось прочитать папку референсов: {e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().to_string();
+        if !valid_pack_id(&id) {
+            continue;
+        }
+        let manifest = fs::read_to_string(path.join("manifest.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok().map(|_| text));
+        out.push(ReferencePackEntry { id, manifest });
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceImportResult {
+    id: String,
+    manifest: String,
+    warning: Option<String>,
+}
+
+/// Рекурсивное копирование без следования по симлинкам; files — пути
+/// скопированных файлов относительно корня пака (разделитель «/»).
+fn copy_dir_recursive(src: &Path, dst: &Path, files: &mut Vec<String>, rel: &Path) -> Result<(), String> {
+    let entries = fs::read_dir(src).map_err(|e| format!("Не удалось прочитать папку: {e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let ftype = entry.file_type().map_err(|e| e.to_string())?;
+        if ftype.is_symlink() {
+            continue; // симлинки не копируем (безопасность)
+        }
+        let child_rel = rel.join(entry.file_name());
+        let dst_path = dst.join(&child_rel);
+        if ftype.is_dir() {
+            fs::create_dir_all(&dst_path).map_err(|e| format!("Не удалось создать папку: {e}"))?;
+            copy_dir_recursive(&entry.path(), &dst_path, files, &child_rel)?;
+        } else if ftype.is_file() {
+            fs::copy(entry.path(), &dst_path).map_err(|e| format!("Не удалось скопировать файл: {e}"))?;
+            files.push(child_rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reference_import_folder(path: String) -> Result<ReferenceImportResult, String> {
+    let src = PathBuf::from(&path);
+    if !src.is_dir() {
+        return Err("Выбранный путь не является папкой".to_string());
+    }
+    let mut warning: Option<String> = None;
+    let mut manifest_value: serde_json::Value = match fs::read_to_string(src.join("manifest.json")) {
+        Ok(text) => {
+            let value: serde_json::Value =
+                serde_json::from_str(&text).map_err(|e| format!("manifest.json не является JSON: {e}"))?;
+            let id = value.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if !valid_pack_id(&id) {
+                return Err("id пака в manifest.json некорректен (a-z0-9-)".to_string());
+            }
+            value
+        }
+        Err(_) => {
+            let folder_name = src.file_name().and_then(|n| n.to_str()).unwrap_or("pack");
+            let id = slugify_pack_id(folder_name);
+            warning = Some(format!("В папке нет manifest.json: создан черновой манифест для «{id}», укажите лицензию"));
+            serde_json::json!({
+                "id": id,
+                "name": folder_name,
+                "version": "1.0.0",
+                "kind": "style",
+                "licenseNote": "",
+                "attribution": "",
+                "homepage": "",
+                "files": [],
+                "source": { "type": "folder" },
+                "sizeHintBytes": null,
+            })
+        }
+    };
+    let id = manifest_value["id"].as_str().unwrap_or_default().to_string();
+    let dst = references_dir()?.join(&id);
+    if dst.exists() {
+        return Err(format!("Пак «{id}» уже установлен"));
+    }
+    fs::create_dir_all(&dst).map_err(|e| format!("Не удалось создать папку пака: {e}"))?;
+    let mut files: Vec<String> = Vec::new();
+    copy_dir_recursive(&src, &dst, &mut files, Path::new(""))?;
+    // kind по факту для чернового манифеста; у существующего — сохраняем.
+    if warning.is_some() {
+        let has_images = files.iter().any(|f| {
+            let lower = f.to_ascii_lowercase();
+            lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg")
+        });
+        manifest_value["kind"] = serde_json::json!(if has_images { "style" } else { "structure" });
+    }
+    manifest_value["files"] = serde_json::json!(files);
+    let pretty = serde_json::to_string_pretty(&manifest_value).map_err(|e| e.to_string())?;
+    write_via_tmp(&dst.join("manifest.json"), &pretty)?;
+    Ok(ReferenceImportResult { id, manifest: pretty, warning })
+}
+
+/// Скачивание пака: ЕДИНСТВЕННАЯ сетевая операция приложения, только
+/// по явной кнопке пользователя (ТЗ §12). Проверки allowlist/https/
+/// credentials повторяются здесь — JS не доверяем (ТЗ §18, SSRF).
+#[tauri::command]
+pub fn reference_download(manifest_json: String) -> Result<String, String> {
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(&manifest_json).map_err(|e| format!("Манифест не является JSON: {e}"))?;
+    let id = manifest.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if !valid_pack_id(&id) {
+        return Err("id пака некорректен".to_string());
+    }
+    let url = manifest.pointer("/source/url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if url.is_empty() {
+        return Err("В манифесте нет source.url".to_string());
+    }
+    let parsed = url::Url::parse(&url).map_err(|_| "URL не разбирается".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("Разрешён только https".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URL с credentials запрещён".to_string());
+    }
+    let host = parsed.host_str().unwrap_or("");
+    if !ALLOWED_DOWNLOAD_HOSTS.contains(&host) {
+        return Err(format!("Хост «{host}» вне allowlist (ТЗ §12)"));
+    }
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(DOWNLOAD_TIMEOUT_SECS))
+        .build();
+    let response = agent.get(&url).call().map_err(|e| format!("Скачивание не удалось: {e}"))?;
+    let mut bytes: Vec<u8> = Vec::new();
+    use std::io::Read;
+    response
+        .into_reader()
+        .take(MAX_DOWNLOAD_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Ошибка чтения ответа: {e}"))?;
+    if bytes.len() as u64 > MAX_DOWNLOAD_BYTES {
+        return Err("Превышен лимит скачивания 500 МБ (ТЗ §12)".to_string());
+    }
+    let dir = references_dir()?;
+    let tmp = dir.join(format!(".download-{id}"));
+    if tmp.exists() {
+        fs::remove_dir_all(&tmp).map_err(|e| format!("Не удалось очистить временную папку: {e}"))?;
+    }
+    fs::create_dir_all(&tmp).map_err(|e| format!("Не удалось создать временную папку: {e}"))?;
+    let file_name = parsed
+        .path_segments()
+        .and_then(|segments| segments.filter(|s| !s.is_empty()).next_back())
+        .unwrap_or("pack.bin")
+        .to_string();
+    let mut files: Vec<String> = Vec::new();
+    if file_name.to_ascii_lowercase().ends_with(".zip") {
+        extract_zip(&bytes, &tmp, &mut files)?;
+    } else {
+        safe_file_name(&file_name)?;
+        fs::write(tmp.join(&file_name), &bytes).map_err(|e| format!("Не удалось записать файл: {e}"))?;
+        files.push(file_name);
+    }
+    manifest["files"] = serde_json::json!(files);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    manifest["source"]["downloadedAt"] = serde_json::json!(now.to_string());
+    let pretty = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+    write_via_tmp(&tmp.join("manifest.json"), &pretty)?;
+    let dst = dir.join(&id);
+    if dst.exists() {
+        fs::remove_dir_all(&dst).map_err(|e| format!("Не удалось заменить старую версию пака: {e}"))?;
+    }
+    fs::rename(&tmp, &dst).map_err(|e| format!("Не удалось завершить установку пака: {e}"))?;
+    Ok(pretty)
+}
+
+/// Распаковка zip с защитой от zip-slip (enclosed_name отсекает «..»
+/// и абсолютные пути). Плоские и вложенные файлы сохраняют структуру.
+fn extract_zip(bytes: &[u8], dst: &Path, files: &mut Vec<String>) -> Result<(), String> {
+    let cursor = std::io::Cursor::new(bytes);
+    let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("Архив не читается: {e}"))?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| format!("Запись архива повреждена: {e}"))?;
+        let Some(rel) = entry.enclosed_name() else {
+            continue;
+        };
+        let out_path = dst.join(&rel);
+        if entry.is_dir() {
+            fs::create_dir_all(&out_path).map_err(|e| format!("Не удалось создать папку: {e}"))?;
+            continue;
+        }
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Не удалось создать папку: {e}"))?;
+        }
+        let mut out = fs::File::create(&out_path).map_err(|e| format!("Не удалось создать файл: {e}"))?;
+        std::io::copy(&mut entry, &mut out).map_err(|e| format!("Ошибка распаковки: {e}"))?;
+        files.push(rel.to_string_lossy().replace('\\', "/"));
+    }
+    if files.is_empty() {
+        return Err("Архив пуст или не содержит безопасных имён".to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reference_delete(id: String) -> Result<(), String> {
+    if !valid_pack_id(&id) {
+        return Err("id пака некорректен".to_string());
+    }
+    let path = references_dir()?.join(&id);
+    match fs::remove_dir_all(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Err("Пак не найден".to_string()),
+        Err(e) => Err(format!("Не удалось удалить пак: {e}")),
+    }
+}
+
+#[derive(serde::Serialize)]
+pub struct ReferenceImagePayload {
+    base64: String,
+    mime: String,
+}
+
+/// Чтение изображения пака для AI-пайплайна: только .png/.jpg/.jpeg,
+/// плоское имя без разделителей (path traversal отклоняется).
+#[tauri::command]
+pub fn reference_read_image(pack_id: String, file_name: String) -> Result<ReferenceImagePayload, String> {
+    if !valid_pack_id(&pack_id) {
+        return Err("id пака некорректен".to_string());
+    }
+    safe_file_name(&file_name)?;
+    let mime = match file_name.rsplit('.').next().map(|ext| ext.to_ascii_lowercase()) {
+        Some(ext) if ext == "png" => "image/png",
+        Some(ext) if ext == "jpg" || ext == "jpeg" => "image/jpeg",
+        _ => return Err("Читаются только .png/.jpg/.jpeg".to_string()),
+    };
+    let bytes = fs::read(references_dir()?.join(&pack_id).join(&file_name))
+        .map_err(|e| format!("Не удалось прочитать файл: {e}"))?;
+    Ok(ReferenceImagePayload { base64: encode_base64(&bytes), mime: mime.to_string() })
+}

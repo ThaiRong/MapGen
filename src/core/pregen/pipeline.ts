@@ -44,7 +44,9 @@ import {
   compositeAiTexture,
   MockProvider,
 } from "./ai";
-import type { AIProvider, AIRequest, AIResult } from "./ai";
+import type { AiImage, AIProvider, AIRequest, AIResult } from "./ai";
+import { referencesToProvenance } from "./sources";
+import type { ProvenanceReference, ReferencePackManifest } from "./sources";
 import {
   buildSketchMasks,
   classifyRgba,
@@ -86,6 +88,18 @@ export interface PipelineHooks {
    * внешнем провайдере — предупреждение «AI не применён», final = base.
    */
   aiProvider?: AIProvider;
+  /**
+   * Загрузчик стилевых референсов (итерация 26, ТЗ §12): UI читает
+   * включённые паки из библиотеки (~/.mapgen/references) и возвращает
+   * изображения, манифесты (для provenance) и предупреждения.
+   * Отсутствие хука при непустом stylePackIds — предупреждение,
+   * генерация продолжается без референсов.
+   */
+  loadStyleReference?: (packIds: string[]) => Promise<{
+    images: (AiImage & { name: string; packId: string })[];
+    packs: ReferencePackManifest[];
+    warnings: string[];
+  }>;
 }
 
 export class PipelineCancelled extends Error {
@@ -186,6 +200,8 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
   let aiStageStats: AiStageStats | null = null;
   /** Размещённые поселения (итерация 25): для рендера и композитинга. */
   let settlementsResult: { points: SettlementPoint[]; stats: SettlementStats } | null = null;
+  /** Фактически применённые style-референсы (итерация 26): для provenance. */
+  let usedStyleRefs: { images: { name: string; packId: string }[]; packs: ReferencePackManifest[] } | null = null;
   /** Маски схемы, применённые на этапе terrain (для покрова в рендере). */
   let sketchMasksApplied: ReturnType<typeof buildSketchMasks> | undefined;
   const update = (next: GenerationVersion): void => {
@@ -194,6 +210,20 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
   };
   const abortIfNeeded = (): void => {
     if (hooks.shouldAbort()) throw new PipelineCancelled();
+  };
+  /**
+   * Блок references для provenance (итерация 26): только фактически
+   * применённые style-референсы. Читается в замыкании — сужения TS нет.
+   */
+  const buildReferencesBlock = (): ProvenanceReference[] | undefined => {
+    if (!usedStyleRefs) return undefined;
+    const usedFilesByPack = new Map<string, string[]>();
+    for (const img of usedStyleRefs.images) {
+      const list = usedFilesByPack.get(img.packId) ?? [];
+      list.push(img.name);
+      usedFilesByPack.set(img.packId, list);
+    }
+    return referencesToProvenance(usedStyleRefs.packs, usedFilesByPack);
   };
   const addArtifact = (name: string, kind: "json" | "png" | "binary" | "placeholder", body: string, note?: string): void => {
     const artifact = makeArtifact(current.id, name, kind, body, note);
@@ -422,6 +452,31 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
         update(warn(current, "AI: управляющие изображения не переданы — провайдер их не поддерживает"));
       }
     }
+    // Стилевые референсы (итерация 26, ТЗ §12): загрузка только через
+    // инъецированный хук; без хука/паков/поддержки — предупреждения,
+    // генерация продолжается (необязательный источник, ТЗ §12).
+    const stylePackIds = current.spec.references.stylePackIds;
+    if (stylePackIds.length > 0) {
+      if (!hooks.loadStyleReference) {
+        update(warn(current, "Референсы: загрузчик не подключён, style-референсы пропущены"));
+      } else {
+        const loaded = await hooks.loadStyleReference(stylePackIds);
+        for (const refWarning of loaded.warnings) {
+          update(warn(current, `Референсы: ${refWarning}`));
+        }
+        if (loaded.images.length > 0) {
+          if (caps.styleReference) {
+            request.styleReferenceImages = loaded.images;
+            usedStyleRefs = {
+              images: loaded.images.map((img) => ({ name: img.name, packId: img.packId })),
+              packs: loaded.packs,
+            };
+          } else {
+            update(warn(current, "AI: провайдер не поддерживает стилевой референс, изображения не переданы"));
+          }
+        }
+      }
+    }
     try {
       provider.validate(request);
       const result = await provider.generate(request);
@@ -578,7 +633,7 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
           const sStats = (settlementsResult as { points: SettlementPoint[]; stats: SettlementStats } | null)?.stats ?? null;
           addArtifact(a.name, a.kind, buildStatsJson(current, terrainStats, hydrologyStats, renderStats, aiStageStats, sStats));
         } else if (a.name === "provenance.json") {
-          addArtifact(a.name, a.kind, buildProvenanceJson(current));
+          addArtifact(a.name, a.kind, buildProvenanceJson(current, buildReferencesBlock()));
         } else {
           addArtifact(a.name, a.kind, PLACEHOLDER_PNG_DATAURL, STUB_NOTE);
         }
@@ -588,7 +643,7 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
     // provenance собирается после всех предупреждений — обновляем.
     const provIdx = current.artifacts.findIndex((a) => a.name === "provenance.json");
     if (provIdx >= 0) {
-      const body = buildProvenanceJson(current);
+      const body = buildProvenanceJson(current, buildReferencesBlock());
       const meta = { ...current.artifacts[provIdx], size: body.length };
       contents[meta.id] = body;
       const artifacts = current.artifacts.map((a, i) => (i === provIdx ? meta : a));

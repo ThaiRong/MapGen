@@ -126,10 +126,21 @@ import {
   buildNegativePrompt,
   buildPrompt,
   compositeAiTexture,
+  LocalHTTPProvider,
   MockProvider,
   protectedMask,
 } from "../src/core/pregen/ai";
 import type { AIProvider, AIRequest, AIResult } from "../src/core/pregen/ai";
+import {
+  BUILTIN_REFERENCE_PACKS,
+  buildCacheKey,
+  isDownloadUrlAllowed,
+  mergePackRegistry,
+  referencesToProvenance,
+  SOURCES_ALGO_VERSION,
+  SourcesError,
+  validatePackManifest,
+} from "../src/core/pregen/sources";
 import { readGeotiffFloat32, writeGeotiffFloat32 } from "../src/core/pregen/geotiff";
 import {
   placeSettlements,
@@ -4368,6 +4379,235 @@ const WATER_DEFAULT = { landWaterRatio: 0.3, lakeShare: 0, riverDensity: 0.5, ca
   assert(gj.features.length === 0, "ит.25: count=0 — geojson пустой");
   const finalStats = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "stats.json")!.id]) as { settlements: unknown };
   assert(finalStats.settlements === null, "ит.25: count=0 — блок settlements отсутствует");
+}
+
+/* ---------- Итерация 26: референс-паки ---------- */
+
+// 76.1 Манифест: валидация, формат id, URL вне allowlist, пустой files
+{
+  const m = validatePackManifest({
+    id: "test-pack",
+    name: "Тест",
+    version: "1.0.0",
+    kind: "style",
+    licenseNote: "CC0",
+    attribution: "",
+    homepage: "",
+    files: ["a.png"],
+    source: { type: "folder" },
+  });
+  assert(m.id === "test-pack" && m.kind === "style", "ит.26: манифест валидируется");
+  let badId = false;
+  try {
+    validatePackManifest({ id: "Bad_ID", name: "x", version: "1", kind: "style", licenseNote: "", attribution: "", homepage: "", files: ["a.png"], source: { type: "folder" } });
+  } catch (e) {
+    badId = e instanceof SourcesError;
+  }
+  assert(badId, "ит.26: неверный id отклоняется");
+  let badUrl = false;
+  try {
+    validatePackManifest({ id: "ok", name: "x", version: "1", kind: "style", licenseNote: "", attribution: "", homepage: "", files: ["a.png"], source: { type: "download", url: "https://evil.example.com/x.png" } });
+  } catch (e) {
+    badUrl = e instanceof SourcesError;
+  }
+  assert(badUrl, "ит.26: URL вне allowlist отклоняется в манифесте");
+  let emptyFiles = false;
+  try {
+    validatePackManifest({ id: "ok", name: "x", version: "1", kind: "structure", licenseNote: "", attribution: "", homepage: "", files: [], source: { type: "folder" } });
+  } catch (e) {
+    emptyFiles = e instanceof SourcesError;
+  }
+  assert(emptyFiles, "ит.26: пустой files отклоняется");
+  // Style-пак без изображений — допустим (архив/небраузерный растр),
+  // загрузчик честно предупредит (ТЗ §12).
+  const noImg = validatePackManifest({ id: "ok2", name: "x", version: "1", kind: "style", licenseNote: "", attribution: "", homepage: "", files: ["a.zip"], source: { type: "folder" } });
+  assert(noImg.files[0] === "a.zip", "ит.26: style-пак без png/jpg не роняет манифест");
+}
+// 76.2 Allowlist: https, хост строго из списка, без credentials
+{
+  assert(isDownloadUrlAllowed("https://naturalearth.s3.amazonaws.com/10m_physical/ne_10m_coastline.zip"), "ит.26: официальный хост разрешён");
+  assert(isDownloadUrlAllowed("https://www.naturalearthdata.com/downloads/"), "ит.26: второй хост разрешён");
+  assert(!isDownloadUrlAllowed("http://naturalearth.s3.amazonaws.com/x.zip"), "ит.26: http отклоняется");
+  assert(!isDownloadUrlAllowed("https://naturalearth.s3.amazonaws.com.evil.com/x.zip"), "ит.26: подмена хоста отклоняется");
+  assert(!isDownloadUrlAllowed("https://user:pass@naturalearth.s3.amazonaws.com/x.zip"), "ит.26: credentials отклоняются");
+  assert(!isDownloadUrlAllowed("не url"), "ит.26: мусор вместо URL отклоняется");
+  assert(
+    BUILTIN_REFERENCE_PACKS.every((p) => p.source.url === undefined || isDownloadUrlAllowed(p.source.url)),
+    "ит.26: встроенные паки внутри allowlist",
+  );
+}
+// 76.3 Ключ кэша: стабилен, зависит от версии данных и версии адаптера
+{
+  const a = BUILTIN_REFERENCE_PACKS[0];
+  const b = { ...a, version: "другая" };
+  assert(buildCacheKey(a) === buildCacheKey(a), "ит.26: ключ кэша стабилен");
+  assert(buildCacheKey(a) !== buildCacheKey(b), "ит.26: ключ кэша зависит от версии данных");
+  assert(buildCacheKey(a).includes(SOURCES_ALGO_VERSION), "ит.26: ключ кэша содержит версию адаптера");
+}
+// 76.4 Реестр: встроенный не скачан / установленный встроенный / пользовательский
+{
+  const merged = mergePackRegistry([]);
+  assert(
+    merged.length === BUILTIN_REFERENCE_PACKS.length && merged.every((p) => p.status === "builtin-not-downloaded"),
+    "ит.26: пустая библиотека — встроенные не скачаны",
+  );
+  const custom = validatePackManifest({ id: "my-pack", name: "Мой", version: "1.0.0", kind: "style", licenseNote: "CC0", attribution: "", homepage: "", files: ["a.png"], source: { type: "folder" } });
+  const builtinLocal = { ...BUILTIN_REFERENCE_PACKS[0], version: "9.9.9" };
+  const merged2 = mergePackRegistry([custom, builtinLocal]);
+  const b0 = merged2.find((p) => p.manifest.id === builtinLocal.id)!;
+  assert(b0.status === "installed-builtin" && b0.manifest.version === "9.9.9", "ит.26: установленный встроенный заменяет описание");
+  const c0 = merged2.find((p) => p.manifest.id === "my-pack")!;
+  assert(c0.status === "installed", "ит.26: пользовательский пак установлен");
+}
+// 76.5 Provenance: только использованные паки, файлы отсортированы
+{
+  const packs = [
+    validatePackManifest({ id: "p1", name: "П1", version: "1", kind: "style", licenseNote: "CC0", attribution: "attr", homepage: "", files: ["b.png", "a.png"], source: { type: "folder" } }),
+    validatePackManifest({ id: "p2", name: "П2", version: "1", kind: "style", licenseNote: "CC0", attribution: "", homepage: "", files: ["c.png"], source: { type: "folder" } }),
+  ];
+  const used = new Map<string, string[]>([["p1", ["b.png", "a.png"]]]);
+  const prov = referencesToProvenance(packs, used);
+  assert(prov.length === 1 && prov[0].id === "p1" && prov[0].licenseNote === "CC0", "ит.26: provenance — только использованный пак");
+  assert(prov[0].filesUsed.join(",") === "a.png,b.png", "ит.26: файлы provenance отсортированы");
+}
+// 76.6 MockProvider + styleReferenceImages: детерминизм и влияние
+{
+  const mk = (r: number, g: number, b: number) => ({ rgba: new Uint8ClampedArray([r, g, b, 255]), width: 1, height: 1, name: "ref.png", packId: "p1" });
+  const base: AIRequest["image"] = { rgba: new Uint8ClampedArray(16 * 16 * 4).fill(128), width: 16, height: 16 };
+  const mkReq = (styleReferenceImages?: AIRequest["styleReferenceImages"]): AIRequest => ({
+    prompt: "test",
+    seed: "s1",
+    width: 16,
+    height: 16,
+    strength: 0.5,
+    image: base,
+    styleReferenceImages,
+  });
+  const provider = new MockProvider();
+  const without = await provider.generate(mkReq());
+  const withA1 = await provider.generate(mkReq([mk(200, 30, 30)]));
+  const withA2 = await provider.generate(mkReq([mk(200, 30, 30)]));
+  const withB = await provider.generate(mkReq([mk(30, 30, 200)]));
+  assert(Buffer.from(withA1.rgba).equals(Buffer.from(withA2.rgba)), "ит.26: style-референсы детерминированы");
+  assert(!Buffer.from(withA1.rgba).equals(Buffer.from(without.rgba)), "ит.26: style-референс влияет на результат");
+  assert(!Buffer.from(withA1.rgba).equals(Buffer.from(withB.rgba)), "ит.26: разные референсы — разный результат");
+  const applied = withA1.metadata.appliedStyleRefs as { packId: string }[];
+  assert(applied.length === 1 && applied[0].packId === "p1", "ит.26: metadata.appliedStyleRefs заполнен");
+  const emptyApplied = without.metadata.appliedStyleRefs as unknown[];
+  assert(Array.isArray(emptyApplied) && emptyApplied.length === 0, "ит.26: без референсов appliedStyleRefs пуст");
+}
+// 76.7 LocalHTTPProvider: style-референсы отклоняются (capabilities.styleReference = false)
+{
+  const local = new LocalHTTPProvider({
+    host: "http://127.0.0.1:7860",
+    fetchFn: () => Promise.reject(new Error("сеть в тесте не используется")),
+    encodePng: () => "data:image/png;fake,x",
+    decodePng: () => Promise.reject(new Error("не вызывается")),
+  });
+  const ref = { rgba: new Uint8ClampedArray([1, 2, 3, 255]), width: 1, height: 1, name: "r.png", packId: "p1" };
+  let rejected = false;
+  try {
+    local.validate({
+      prompt: "x",
+      seed: "s",
+      width: 256,
+      height: 256,
+      strength: 0.5,
+      image: { rgba: new Uint8ClampedArray(256 * 256 * 4), width: 256, height: 256 },
+      styleReferenceImages: [ref],
+    });
+  } catch (e) {
+    rejected = e instanceof AiError;
+  }
+  assert(rejected, "ит.26: local-провайдер отклоняет style-референсы (честное поведение ТЗ §14)");
+}
+// 76.8 Спека: дефолт (миграция), валидный id, лимит 8, формат id
+{
+  const migrated = validateMapSpec({ ...defaultMapSpec(), references: undefined });
+  assert(migrated.references.stylePackIds.length === 0, "ит.26: references по умолчанию пуст (миграция)");
+  const s2 = defaultMapSpec();
+  s2.references.stylePackIds = ["naturalearth2-raster-10m"];
+  assert(validateMapSpec(s2).references.stylePackIds[0] === "naturalearth2-raster-10m", "ит.26: валидный id проходит");
+  let badId = false;
+  try {
+    const s3 = defaultMapSpec();
+    s3.references.stylePackIds = ["BAD"];
+    validateMapSpec(s3);
+  } catch {
+    badId = true;
+  }
+  assert(badId, "ит.26: невалидный id в спеке отклоняется");
+  let tooMany = false;
+  try {
+    const s4 = defaultMapSpec();
+    s4.references.stylePackIds = Array.from({ length: 9 }, (_, i) => `p${i}`);
+    validateMapSpec(s4);
+  } catch {
+    tooMany = true;
+  }
+  assert(tooMany, "ит.26: больше 8 паков отклоняется");
+}
+// 76.9 Полный прогон: style-референсы доходят до провайдера, provenance
+{
+  const spec = defaultMapSpec();
+  spec.ai.enabled = true;
+  spec.references.stylePackIds = ["p1"];
+  const small = { ...spec, output: { ...spec.output, internalGridMax: 256 } };
+  const job = createJob("pg-test-refs", small, "seed-refs", "2026-12-21T00:00:00.000Z");
+  const packManifest = validatePackManifest({
+    id: "p1",
+    name: "Пак 1",
+    version: "1.0.0",
+    kind: "style",
+    licenseNote: "CC0",
+    attribution: "attr-1",
+    homepage: "",
+    files: ["ref.png"],
+    source: { type: "folder" },
+  });
+  let hookCalls = 0;
+  const res = await runPipeline(job, {
+    onUpdate: () => {},
+    shouldAbort: () => false,
+    sleep: () => Promise.resolve(),
+    now: () => "2026-12-21T00:00:01.000Z",
+    encodePng: (rgba, w, h) => `data:image/png;fake,${w}x${h}:${rgba.length}`,
+    loadStyleReference: (packIds) => {
+      hookCalls += 1;
+      assert(packIds.length === 1 && packIds[0] === "p1", "ит.26: хук получил включённые паки");
+      return Promise.resolve({
+        images: [{ rgba: new Uint8ClampedArray([200, 40, 40, 255]), width: 1, height: 1, name: "ref.png", packId: "p1" }],
+        packs: [packManifest],
+        warnings: [],
+      });
+    },
+  });
+  assert(hookCalls === 1, "ит.26: загрузчик вызван один раз");
+  const aiRes = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "ai_result.json")!.id]) as {
+    metadata: { appliedStyleRefs: { packId: string; name: string }[] };
+  };
+  assert(aiRes.metadata.appliedStyleRefs.length === 1 && aiRes.metadata.appliedStyleRefs[0].packId === "p1", "ит.26: провайдер получил style-референс");
+  const prov = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "provenance.json")!.id]) as {
+    references: { id: string; version: string; licenseNote: string; filesUsed: string[] }[];
+  };
+  assert(prov.references.length === 1 && prov.references[0].id === "p1" && prov.references[0].licenseNote === "CC0", "ит.26: provenance содержит пак с лицензией");
+  assert(prov.references[0].filesUsed[0] === "ref.png", "ит.26: provenance содержит использованный файл");
+}
+// 76.10 Без хука при включённых паках — предупреждение, генерация завершается
+{
+  const spec = defaultMapSpec();
+  spec.ai.enabled = true;
+  spec.references.stylePackIds = ["p1"];
+  const res = await runMock(spec, "seed-refs-nohook");
+  assert(res.version.warnings.some((w) => w.includes("загрузчик не подключён")), "ит.26: предупреждение о неподключённом загрузчике");
+  const prov = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "provenance.json")!.id]) as { references: unknown[] };
+  assert(prov.references.length === 0, "ит.26: без применённых референсов блок references пуст");
+}
+// 76.11 Пустой stylePackIds: поведение итераций 23–25 сохранено
+{
+  const res = await runMock(defaultMapSpec(), "seed-refs-empty");
+  const prov = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "provenance.json")!.id]) as { references: unknown[] };
+  assert(prov.references.length === 0, "ит.26: пустой stylePackIds — references пуст");
 }
 
 console.log(`\nВсе ${passed} проверок пройдены`);

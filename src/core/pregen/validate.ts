@@ -10,7 +10,7 @@
  */
 
 import { PREGEN_LIMITS, SpecValidationError } from "./types";
-import type { BiomeEntry, MapSpec } from "./types";
+import type { BiomeEntry, MapSpec, ReferencesSettings } from "./types";
 
 /** Дефолты позволяют запустить генерацию без чтения документации. */
 export function defaultMapSpec(): MapSpec {
@@ -61,6 +61,7 @@ export function defaultMapSpec(): MapSpec {
       showNorthArrow: true,
     },
     ai: { enabled: false, provider: "mock", strength: 0.25, useControlImages: true },
+    references: { stylePackIds: [] },
   };
 }
 
@@ -99,6 +100,27 @@ export function aspectMismatch(spec: MapSpec): boolean {
   const territoryRatio = spec.territory.widthKm / spec.territory.heightKm;
   const outputRatio = spec.output.widthPx / spec.output.heightPx;
   return Math.abs(outputRatio / territoryRatio - 1) > PREGEN_LIMITS.aspectTolerance;
+}
+
+const PACK_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+/**
+ * Референсы (итерация 26): блок необязателен — старые проекты без
+ * него получают дефолт. Неизвестные id — НЕ ошибка: реестр паков
+ * живёт на машине пользователя, отсутствие пака чинится
+ * предупреждением на этапе AI, а не отказом запуска.
+ */
+function validateReferences(raw: unknown): ReferencesSettings {
+  if (!isRecord(raw)) return { stylePackIds: [] };
+  if (raw.stylePackIds === undefined) return { stylePackIds: [] };
+  if (!Array.isArray(raw.stylePackIds)) fail("references.stylePackIds", "references.stylePackIds: ожидается список id паков");
+  if (raw.stylePackIds.length > 8) fail("references.stylePackIds", "Не больше 8 стилевых референс-паков");
+  const ids = raw.stylePackIds.map((v, i) => {
+    const s = str(v, `references.stylePackIds[${i}]`);
+    if (!PACK_ID_RE.test(s)) fail(`references.stylePackIds[${i}]`, "id пака: только латиница в нижнем регистре, цифры и дефис");
+    return s;
+  });
+  return { stylePackIds: ids };
 }
 
 function validateBiome(raw: unknown, index: number): BiomeEntry {
@@ -208,6 +230,7 @@ export function validateMapSpec(raw: unknown): MapSpec {
       strength: frac(ai.strength, "ai.strength"),
       useControlImages: bool(ai.useControlImages, "ai.useControlImages"),
     },
+    references: validateReferences(raw.references),
   };
 
   // Сквозные правила (после сборки спеки).

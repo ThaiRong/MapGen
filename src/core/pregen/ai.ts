@@ -60,6 +60,12 @@ export interface AIRequest {
   image: AiImage;
   /** Управляющие изображения (только если capabilities.controlImages). */
   controlImages?: (AiImage & { name: string })[];
+  /**
+   * Стилевые референсы из включённых паков (итерация 26) — только
+   * если capabilities.styleReference; иначе пайплайн их не передаёт,
+   * а validate отклоняет запрос (защита от нечестной передачи).
+   */
+  styleReferenceImages?: (AiImage & { name: string; packId: string })[];
 }
 
 export interface AIResult {
@@ -139,6 +145,40 @@ export function buildNegativePrompt(): string {
 
 /* ---------- MockProvider (ТЗ §14: эталон offline MVP) ---------- */
 
+/** Защита: style-референсы отклоняются, если провайдер их не поддерживает. */
+function ensureStyleRefsSupported(request: AIRequest, caps: ProviderCapabilities): void {
+  if (request.styleReferenceImages && request.styleReferenceImages.length > 0 && !caps.styleReference) {
+    throw new AiError("Провайдер не поддерживает стилевой референс, изображения не могут быть переданы");
+  }
+}
+
+/**
+ * Средний цвет стилевых референсов: выборка с шагом (не более ~4096
+ * сэмплов на изображение), детерминированно от содержимого.
+ */
+function averageStyleColor(images: (AiImage & { name: string; packId: string })[]): [number, number, number] {
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  let count = 0;
+  for (const img of images) {
+    const n = img.width * img.height;
+    const step = Math.max(1, Math.floor(n / 4096));
+    for (let i = 0; i < n; i += step) {
+      const o = i * 4;
+      r += img.rgba[o];
+      g += img.rgba[o + 1];
+      b += img.rgba[o + 2];
+      count += 1;
+    }
+  }
+  if (count === 0) return [128, 128, 128];
+  return [r / count, g / count, b / count];
+}
+
+/** Вес смешивания со средним цветом референсов (константа модуля). */
+const STYLE_BLEND_WEIGHT = 0.1;
+
 /**
  * MockProvider: детерминированная «стилизация» без модели — seeded
  * низкочастотная модуляция яркости и тона (fBm). Нужен для тестов и
@@ -159,6 +199,7 @@ export class MockProvider implements AIProvider {
 
   validate(request: AIRequest): void {
     const caps = this.capabilities();
+    ensureStyleRefsSupported(request, caps);
     if (!request.prompt.trim()) throw new AiError("Промпт пуст");
     const side = Math.max(request.width, request.height);
     if (side < caps.minSize || side > caps.maxSize) {
@@ -178,6 +219,12 @@ export class MockProvider implements AIProvider {
     const s2 = hashSeed(`${request.seed}:mock:hue`);
     const fx = 4 / Math.max(1, width);
     const fy = 4 / Math.max(1, height);
+    // Стилевые референсы (ит.26): детерминированный сдвиг тона к
+    // среднему цвету референсов; одинаковые изображения + seed →
+    // побайтово тот же результат, другие изображения → другой.
+    const styleRefs = request.styleReferenceImages ?? [];
+    const appliedStyleRefs = styleRefs.map((img) => ({ packId: img.packId, name: img.name }));
+    const tint = styleRefs.length > 0 ? averageStyleColor(styleRefs) : null;
     for (let y = 0; y < height; y += 1) {
       for (let x = 0; x < width; x += 1) {
         const i = y * width + x;
@@ -185,9 +232,17 @@ export class MockProvider implements AIProvider {
         // Низкочастотная модуляция: яркость ±12 %, тёплый/холодный тон ±6 %.
         const luma = 1 + fbm2(x * fx * width, y * fy * height, s1, 3) * 0.12;
         const warm = fbm2(x * fx * width, y * fy * height, s2, 3) * 0.06;
-        out[o] = Math.min(255, Math.max(0, Math.round(request.image.rgba[o] * (luma + warm))));
-        out[o + 1] = Math.min(255, Math.max(0, Math.round(request.image.rgba[o + 1] * luma)));
-        out[o + 2] = Math.min(255, Math.max(0, Math.round(request.image.rgba[o + 2] * (luma - warm))));
+        let ch0 = Math.min(255, Math.max(0, Math.round(request.image.rgba[o] * (luma + warm))));
+        let ch1 = Math.min(255, Math.max(0, Math.round(request.image.rgba[o + 1] * luma)));
+        let ch2 = Math.min(255, Math.max(0, Math.round(request.image.rgba[o + 2] * (luma - warm))));
+        if (tint !== null) {
+          ch0 = Math.round(ch0 * (1 - STYLE_BLEND_WEIGHT) + tint[0] * STYLE_BLEND_WEIGHT);
+          ch1 = Math.round(ch1 * (1 - STYLE_BLEND_WEIGHT) + tint[1] * STYLE_BLEND_WEIGHT);
+          ch2 = Math.round(ch2 * (1 - STYLE_BLEND_WEIGHT) + tint[2] * STYLE_BLEND_WEIGHT);
+        }
+        out[o] = ch0;
+        out[o + 1] = ch1;
+        out[o + 2] = ch2;
         out[o + 3] = 255;
       }
     }
@@ -195,7 +250,7 @@ export class MockProvider implements AIProvider {
       rgba: out,
       width,
       height,
-      metadata: { provider: "mock", model: null, algoVersion: AI_ALGO_VERSION },
+      metadata: { provider: "mock", model: null, algoVersion: AI_ALGO_VERSION, appliedStyleRefs },
       warnings: ["mock-провайдер: текстура сгенерирована детерминированно, без модели"],
     });
   }
@@ -261,6 +316,7 @@ export class LocalHTTPProvider implements AIProvider {
 
   validate(request: AIRequest): void {
     const caps = this.capabilities();
+    ensureStyleRefsSupported(request, caps);
     if (!request.prompt.trim()) throw new AiError("Промпт пуст");
     const side = Math.max(request.width, request.height);
     if (side < caps.minSize || side > caps.maxSize) {

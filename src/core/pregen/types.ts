@@ -141,6 +141,12 @@ export interface AiSettings {
   useControlImages: boolean;
 }
 
+/** Референс-паки (итерация 26, ТЗ §12): выбор пользователя в спеке. */
+export interface ReferencesSettings {
+  /** Id включённых style-паков (реестр живёт на машине пользователя). */
+  stylePackIds: string[];
+}
+
 export interface MapSpec {
   name: string;
   /** Пустая строка = случайное зерно при запуске; фактическое — в версии. */
@@ -156,6 +162,7 @@ export interface MapSpec {
   sketch: SketchSettings;
   style: StyleSettings;
   ai: AiSettings;
+  references: ReferencesSettings;
 }
 
 /* ---------- Задания и версии генераций ---------- */

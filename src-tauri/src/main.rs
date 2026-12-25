@@ -18,6 +18,11 @@ fn main() {
             commands::player_window_open,
             commands::player_feed_send,
             commands::save_png,
+            commands::reference_list,
+            commands::reference_import_folder,
+            commands::reference_download,
+            commands::reference_delete,
+            commands::reference_read_image,
         ])
         .setup(|app| {
             if let Ok(dir) = app.path().app_data_dir() {

@@ -17,6 +17,7 @@ import type { HydrologyStats } from "../core/pregen/hydrology";
 import type { RenderResult } from "../core/pregen/renderer";
 import { useAppStore } from "../state/store";
 import SketchEditor from "./SketchEditor";
+import ReferencesPanel from "./ReferencesPanel";
 
 /** Подпись размера поселения (градация 1..10). */
 function settlementSizeLabel(size: number): string {
@@ -113,6 +114,9 @@ export default function PregenPanel() {
       <SketchSection spec={spec} patch={patch} />
       <StyleSection spec={spec} patch={patch} />
       <AiSection spec={spec} patch={patch} />
+      <Section title="Референсы (ТЗ §12)">
+        <ReferencesPanel spec={spec} patch={patch} />
+      </Section>
 
       {error && <div className="hint" style={{ color: "var(--danger, #e06c75)" }}>{error}</div>}
       {spec.output.aspectMode === "error" && aspectMismatch(spec) && (

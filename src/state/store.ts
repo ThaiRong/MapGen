@@ -7,6 +7,8 @@ import { projectForPlayer } from "../core/projection";
 import { createJob, nextVersionId, pushVersion, replaceVersion } from "../core/pregen/jobs";
 import { runPipeline } from "../core/pregen/pipeline";
 import { defaultMapSpec, validateMapSpec } from "../core/pregen/validate";
+import { styleImageFiles, validatePackManifest } from "../core/pregen/sources";
+import { referenceList, referenceReadImage } from "../storage/references";
 import { SpecValidationError, type MapSpec, type PregenSketch } from "../core/pregen/types";
 import {
   addLegendType,
@@ -2178,6 +2180,65 @@ export const useAppStore = create<AppState>()((set, get) => {
           if (!ctx) throw new Error("Canvas 2D недоступен: предпросмотр DEM невозможен");
           ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
           return canvas.toDataURL("image/png");
+        },
+        // Итерация 26: style-референсы из библиотеки ~/.mapgen/references
+        // (ТЗ §12). Необязательный источник: отсутствие пака/файла —
+        // предупреждение, генерация продолжается.
+        loadStyleReference: async (packIds) => {
+          const warnings: string[] = [];
+          const images: { rgba: Uint8ClampedArray; width: number; height: number; name: string; packId: string }[] = [];
+          const packs: ReturnType<typeof validatePackManifest>[] = [];
+          const entries = await referenceList();
+          const decodeImage = async (dataUrl: string): Promise<{ rgba: Uint8ClampedArray; width: number; height: number }> => {
+            const img = new Image();
+            img.src = dataUrl;
+            await img.decode();
+            const canvas = document.createElement("canvas");
+            canvas.width = img.naturalWidth;
+            canvas.height = img.naturalHeight;
+            const ctx = canvas.getContext("2d");
+            if (!ctx) throw new Error("Canvas 2D недоступен: декодирование референса невозможно");
+            ctx.drawImage(img, 0, 0);
+            const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            return { rgba: data.data, width: canvas.width, height: canvas.height };
+          };
+          for (const packId of packIds) {
+            const entry = entries.find((e) => e.id === packId);
+            if (!entry) {
+              warnings.push(`пак «${packId}» не найден, пропущен`);
+              continue;
+            }
+            if (entry.manifest === null) {
+              warnings.push(`манифест пака «${packId}» повреждён, пропущен`);
+              continue;
+            }
+            let manifest: ReturnType<typeof validatePackManifest>;
+            try {
+              manifest = validatePackManifest(JSON.parse(entry.manifest));
+            } catch {
+              warnings.push(`манифест пака «${packId}» невалиден, пропущен`);
+              continue;
+            }
+            const files = styleImageFiles(manifest);
+            if (files.length === 0) {
+              warnings.push(`в паке «${manifest.name}» нет загружаемых изображений .png/.jpg — пропущен`);
+              continue;
+            }
+            // До 2 изображений на пак — ограничение памяти AI-запроса.
+            let used = false;
+            for (const fileName of files.slice(0, 2)) {
+              try {
+                const payload = await referenceReadImage(packId, fileName);
+                const decoded = await decodeImage(`data:${payload.mime};base64,${payload.base64}`);
+                images.push({ ...decoded, name: fileName, packId });
+                used = true;
+              } catch {
+                warnings.push(`не удалось прочитать «${fileName}» пака «${packId}»`);
+              }
+            }
+            if (used) packs.push(manifest);
+          }
+          return { images, packs, warnings };
         },
       });
       {
