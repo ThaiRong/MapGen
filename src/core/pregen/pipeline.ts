@@ -36,6 +36,7 @@ import type { HydrologyResult, HydrologyStats } from "./hydrology";
 import { writeGeotiffFloat32 } from "./geotiff";
 import { placeSettlements, settlementsToGeoJson } from "./settlements";
 import type { SettlementPoint, SettlementStats } from "./settlements";
+import { nameSettlements } from "./names";
 import { renderBaseMap, drawDeterministicOverlays, MODERN_TOPOGRAPHIC_STYLE } from "./renderer";
 import type { RenderResult } from "./renderer";
 import {
@@ -454,6 +455,12 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
     }
     // Итерация 25: поселения размещаются до рендера (часть этапа rendering).
     const settlements = placeSettlements(current.spec, terrainResult, hydrologyResult, current.seed);
+    // Итерация 28: названия — только при namesEnabled (ТЗ: чекбокс
+    // спеки); без него поведение итераций 25–27 побайтово сохранено.
+    if (current.spec.settlements.namesEnabled && settlements.points.length > 0) {
+      settlements.points = nameSettlements(settlements.points, current.seed);
+      settlements.stats.namesAssigned = settlements.points.length;
+    }
     settlementsResult = settlements;
     if (settlements.stats.placed < settlements.stats.requested) {
       update(

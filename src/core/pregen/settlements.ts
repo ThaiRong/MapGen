@@ -32,6 +32,12 @@ export interface SettlementPoint {
   size: number;
   distToWaterKm: number;
   distToRiverKm: number;
+  /**
+   * Название (итерация 28): заполняет nameSettlements при
+   * namesEnabled; без названий — null/отсутствует (поведение
+   * итерации 25).
+   */
+  name?: string | null;
 }
 
 export interface SettlementStats {
@@ -42,6 +48,8 @@ export interface SettlementStats {
   rejectedByDistance: number;
   avgDistToWaterKm: number;
   avgDistToRiverKm: number;
+  /** Итерация 28: сколько названий присвоено (null — выключено). */
+  namesAssigned: number | null;
 }
 
 export class SettlementsError extends Error {
@@ -102,6 +110,7 @@ export function placeSettlements(
     rejectedByDistance: 0,
     avgDistToWaterKm: 0,
     avgDistToRiverKm: 0,
+    namesAssigned: null,
   };
   if (requested === 0) {
     return { points: [], stats };
@@ -203,11 +212,11 @@ export function placeSettlements(
   return { points, stats };
 }
 
-/** GeoJSON поселений: Point в км от края территории. */
+/** GeoJSON поселений: Point в км от края территории; name — итерация 28. */
 export function settlementsToGeoJson(points: SettlementPoint[], cellSizeKm: number): string {
   const features = points.map((p, i) => ({
     type: "Feature",
-    properties: { id: i + 1, size: p.size },
+    properties: { id: i + 1, size: p.size, name: p.name ?? null },
     geometry: {
       type: "Point",
       coordinates: [

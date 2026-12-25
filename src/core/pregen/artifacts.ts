@@ -113,7 +113,7 @@ export function buildStatsJson(
   hydrology?: HydrologyStats | null,
   render?: RenderResult["stats"] | null,
   ai?: { enabled: boolean; provider: string; applied: boolean; strength: number } | null,
-  settlements?: { requested: number; placed: number; avgDistToWaterKm: number; avgDistToRiverKm: number } | null,
+  settlements?: { requested: number; placed: number; avgDistToWaterKm: number; avgDistToRiverKm: number; namesAssigned: number | null } | null,
 ): string {
   return JSON.stringify(
     {
@@ -167,6 +167,7 @@ export function buildStatsJson(
             placed: settlements.placed,
             avgDistToWaterKm: settlements.avgDistToWaterKm,
             avgDistToRiverKm: settlements.avgDistToRiverKm,
+            namesAssigned: settlements.namesAssigned,
           }
         : null,
       artifactsTotal: version.artifacts.length,

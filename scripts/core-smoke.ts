@@ -154,6 +154,12 @@ import {
   settlementsToGeoJson,
 } from "../src/core/pregen/settlements";
 import {
+  generateName,
+  nameSettlements,
+  NAMES_ALGO_VERSION,
+} from "../src/core/pregen/names";
+import { createRng } from "../src/core/generation/rng";
+import {
   autoContourInterval,
   coverMask,
   drawDeterministicOverlays,
@@ -164,6 +170,7 @@ import {
   hillshade,
   MODERN_TOPOGRAPHIC_STYLE,
   niceScaleBarKm,
+  RASTER_FONT,
   RENDER_ALGO_VERSION,
   renderBaseMap,
 } from "../src/core/pregen/renderer";
@@ -4834,6 +4841,92 @@ const buildShpFixture = (): Uint8Array => {
   assert(res.version.artifacts.every((a) => a.name !== "structure_stats.json"), "ит.27: без хука structure_stats.json не создаётся");
   const prov = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "provenance.json")!.id]) as { references: unknown[] };
   assert(prov.references.length === 0, "ит.27: без применённых structure-референсов блок references пуст");
+}
+
+/* ---------- Итерация 28: названия поселений ---------- */
+
+// 78.1 generateName: детерминизм, формат, различие seed
+{
+  const rngA1 = createRng("seed-names-a:names");
+  const rngA2 = createRng("seed-names-a:names");
+  const seqA1 = Array.from({ length: 30 }, () => generateName(rngA1));
+  const seqA2 = Array.from({ length: 30 }, () => generateName(rngA2));
+  assert(JSON.stringify(seqA1) === JSON.stringify(seqA2), "ит.28: генератор детерминирован");
+  const rngB = createRng("seed-names-b:names");
+  const seqB = Array.from({ length: 30 }, () => generateName(rngB));
+  assert(JSON.stringify(seqA1) !== JSON.stringify(seqB), "ит.28: другой seed — другой набор имён");
+  for (const name of [...seqA1, ...seqB]) {
+    assert(name.length >= 4 && name.length <= 24, "ит.28: длина имени в разумных пределах");
+    assert(/^[А-ЯЁ][а-яё]*$/.test(name), `ит.28: формат имени «${name}»: заглавная + строчные кириллица`);
+  }
+}
+// 78.2 nameSettlements: детерминизм, уникальность, вход не мутируется
+{
+  const points = Array.from({ length: 12 }, (_, i) => ({ x: i * 3, y: i * 2, size: (i % 10) + 1, distToWaterKm: 1, distToRiverKm: 2 }));
+  const a = nameSettlements(points, "seed-names-set");
+  const b = nameSettlements(points, "seed-names-set");
+  assert(JSON.stringify(a) === JSON.stringify(b), "ит.28: nameSettlements детерминирован");
+  assert(a.every((p) => typeof p.name === "string" && p.name.length > 0), "ит.28: все точки получили имя");
+  const names = a.map((p) => p.name!);
+  assert(new Set(names).size === names.length, "ит.28: имена уникальны внутри карты");
+  assert(points.every((p) => p.name === undefined), "ит.28: входной массив не мутируется");
+  assert(NAMES_ALGO_VERSION === "28.1", "ит.28: версия алгоритма зафиксирована");
+}
+// 78.3 Покрытие шрифта: каждый символ uppercase-форм имён есть в RASTER_FONT
+{
+  for (const seed of ["cov-a", "cov-b", "cov-c"]) {
+    const points = Array.from({ length: 40 }, (_, i) => ({ x: i, y: i, size: 5, distToWaterKm: 0, distToRiverKm: 0 }));
+    for (const p of nameSettlements(points, seed)) {
+      for (const ch of p.name!.toUpperCase()) {
+        assert(ch === " " || RASTER_FONT[ch] !== undefined, `ит.28: глиф «${ch}» есть в шрифте`);
+      }
+    }
+  }
+}
+// 78.4 drawSettlements: подпись рисуется при name, возвращает счёт подписей
+{
+  const w = 96;
+  const h = 64;
+  const blank = new Uint8ClampedArray(w * h * 4).fill(255);
+  const countDiff = (a: Uint8ClampedArray): number => {
+    let c = 0;
+    for (let i = 0; i < a.length; i += 1) if (a[i] !== blank[i]) c += 1;
+    return c;
+  };
+  const noName = new Uint8ClampedArray(blank);
+  const labels0 = drawSettlements(noName, w, h, [{ x: 48, y: 24, size: 5, distToWaterKm: 1, distToRiverKm: 1 }]);
+  const withName = new Uint8ClampedArray(blank);
+  const labels1 = drawSettlements(withName, w, h, [{ x: 48, y: 24, size: 5, distToWaterKm: 1, distToRiverKm: 1, name: "Новогорск" }]);
+  assert(labels0 === 0 && labels1 === 1, "ит.28: счёт подписей 0 без имени / 1 с именем");
+  assert(countDiff(withName) > countDiff(noName), "ит.28: подпись добавляет пиксели под символом");
+}
+// 78.5 Полный прогон: namesEnabled — имена в geojson, namesAssigned, детерминизм; выключено — name null
+{
+  const spec = defaultMapSpec();
+  spec.settlements.count = 8;
+  spec.settlements.namesEnabled = true;
+  const res = await runMock(spec, "seed-names-pipe");
+  const gjArt = res.version.artifacts.find((a) => a.name === "settlements.geojson");
+  const gj = JSON.parse(res.contents[gjArt!.id]) as { features: { properties: { name: string | null } }[] };
+  assert(gj.features.length > 0 && gj.features.every((f) => typeof f.properties.name === "string" && f.properties.name.length > 0), "ит.28: имена в geojson непустые");
+  const namesPipe = gj.features.map((f) => f.properties.name!);
+  assert(new Set(namesPipe).size === namesPipe.length, "ит.28: имена в пайплайне уникальны");
+  const ssArt = res.version.artifacts.find((a) => a.name === "settlements_stats.json");
+  const ss = JSON.parse(res.contents[ssArt!.id]) as { placed: number; namesAssigned: number | null };
+  assert(ss.namesAssigned === ss.placed, "ит.28: namesAssigned = placed");
+  const res2 = await runMock(spec, "seed-names-pipe");
+  const gj2 = JSON.parse(res2.contents[res2.version.artifacts.find((a) => a.name === "settlements.geojson")!.id]) as { features: { properties: { name: string | null } }[] };
+  assert(
+    JSON.stringify(gj2.features.map((f) => f.properties.name)) === JSON.stringify(gj.features.map((f) => f.properties.name)),
+    "ит.28: тот же seed — те же имена в пайплайне",
+  );
+  const off = defaultMapSpec();
+  off.settlements.count = 8;
+  const resOff = await runMock(off, "seed-names-off");
+  const gjOff = JSON.parse(resOff.contents[resOff.version.artifacts.find((a) => a.name === "settlements.geojson")!.id]) as { features: { properties: { name: string | null } }[] };
+  assert(gjOff.features.every((f) => f.properties.name === null), "ит.28: namesEnabled=false — name null (поведение 25–27)");
+  const ssOff = JSON.parse(resOff.contents[resOff.version.artifacts.find((a) => a.name === "settlements_stats.json")!.id]) as { namesAssigned: number | null };
+  assert(ssOff.namesAssigned === null, "ит.28: выключено — namesAssigned null");
 }
 
 console.log(`\nВсе ${passed} проверок пройдены`);

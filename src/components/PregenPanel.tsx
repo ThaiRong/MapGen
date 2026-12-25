@@ -452,7 +452,7 @@ function SettlementsSection({ spec, patch }: { spec: MapSpec; patch: (p: Partial
       <NumberField label="Минимальное расстояние" unit="км" value={s.placement.minDistanceKm} min={0} onChange={(v) => patch({ settlements: { ...s, placement: { ...s.placement, minDistanceKm: v } } })} />
       <label className="field" style={{ display: "flex", gap: 6 }}>
         <input type="checkbox" checked={s.namesEnabled} onChange={(e) => patch({ settlements: { ...s, namesEnabled: e.target.checked } })} />
-        Генерировать названия (позже)
+        Генерировать названия
       </label>
     </Section>
   );
