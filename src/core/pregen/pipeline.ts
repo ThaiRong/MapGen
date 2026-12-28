@@ -61,7 +61,14 @@ import {
   sketchClassesToRgba,
   sketchWarnings,
 } from "./sketch";
-import type { GenerationVersion, PipelineStage } from "./types";
+import {
+  assignLabels,
+  buildHintMasks,
+  pinnedSettlementsFromLabels,
+  SKETCH_LABELS_ALGO_VERSION,
+} from "./sketchLabels";
+import type { HintGridMasks, PinnedSettlement } from "./sketchLabels";
+import type { GenerationVersion, PipelineStage, SketchLabel } from "./types";
 
 export interface PipelineHooks {
   /** Уведомление о каждом обновлении задания (прогресс/артефакты). */
@@ -82,7 +89,7 @@ export interface PipelineHooks {
    * Схема-набросок запуска (итерация 19): dataUrl растра из проекта.
    * null/отсутствует — генерация без масок (поведение итерации 20).
    */
-  sketch?: { dataUrl: string; width: number; height: number } | null;
+  sketch?: { dataUrl: string; width: number; height: number; labels?: SketchLabel[] } | null;
   /**
    * Декодирование PNG dataUrl схемы в RGBA (canvas UI-слоя). Ядро
    * dataUrl не парсит; без декодера схема не применяется (предупреждение).
@@ -225,6 +232,10 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
   let usedStructureRefs: { files: { name: string; packId: string }[]; packs: ReferencePackManifest[] } | null = null;
   /** Маски схемы, применённые на этапе terrain (для покрова в рендере). */
   let sketchMasksApplied: ReturnType<typeof buildSketchMasks> | undefined;
+  /** Итерация 30: маски ориентиров с подписей схемы (null — не было). */
+  let hintMasksApplied: HintGridMasks | null = null;
+  /** Итерация 30: пришпиленные метками поселения (для этапа rendering). */
+  let pinnedSettlements: PinnedSettlement[] = [];
   const update = (next: GenerationVersion): void => {
     current = next;
     hooks.onUpdate(current);
@@ -291,6 +302,46 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
         );
         sketchMasks = buildSketchMasks(resized, grid.width, grid.height, classification.shares.uncertain, classification.shares);
         sketchMasksApplied = sketchMasks;
+        // Итерация 30: текстовые метки схемы — ориентиры генерации и
+        // пришпиленные названия поселений. Привязка к сетке DEM.
+        const labels = hooks.sketch?.labels ?? [];
+        if (labels.length > 0) {
+          const assignments = assignLabels(resized, grid.width, grid.height, labels);
+          for (const a of assignments) {
+            if (a.unknownHint) {
+              update(
+                warn(
+                  current,
+                  `Метка «${a.label.text}» помечена как ориентир, но её нет в словаре — обработана как название`,
+                ),
+              );
+            }
+          }
+          const hintMasks = buildHintMasks(assignments, grid.width, grid.height);
+          hintMasksApplied = hintMasks;
+          pinnedSettlements = pinnedSettlementsFromLabels(assignments);
+          addArtifact(
+            "sketch_labels.json",
+            "json",
+            JSON.stringify(
+              {
+                algoVersion: SKETCH_LABELS_ALGO_VERSION,
+                labels: assignments.map((a) => ({
+                  text: a.label.text,
+                  kind: a.kind,
+                  hintKey: a.hintKey,
+                  unknownHint: a.unknownHint,
+                  x: a.px,
+                  y: a.py,
+                  cells: a.cells.length,
+                })),
+                appliedHints: hintMasks ? hintMasks.appliedHints : [],
+              },
+              null,
+              2,
+            ),
+          );
+        }
         // Диагностика классов — в разрешении источника схемы.
         const diagRgba = sketchClassesToRgba(classification.classIndex, decoded.width, decoded.height);
         if (hooks.encodePng) {
@@ -359,7 +410,7 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
         }
       }
     }
-    const result = generateDem(current.spec, current.seed, sketchMasks, coastProfile);
+    const result = generateDem(current.spec, current.seed, sketchMasks, coastProfile, hintMasksApplied);
     terrainResult = result;
     terrainStats = result.stats;
     if (coastProfile) {
@@ -454,12 +505,27 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
       return;
     }
     // Итерация 25: поселения размещаются до рендера (часть этапа rendering).
-    const settlements = placeSettlements(current.spec, terrainResult, hydrologyResult, current.seed);
+    // Итерация 30: пришпиленные метками поселения — первыми, с именами.
+    const settlements = placeSettlements(current.spec, terrainResult, hydrologyResult, current.seed, pinnedSettlements);
     // Итерация 28: названия — только при namesEnabled (ТЗ: чекбокс
     // спеки); без него поведение итераций 25–27 побайтово сохранено.
+    // Итерация 30: пришпиленные имена НЕ перезаписываются — генератор
+    // называет только безымянные точки.
     if (current.spec.settlements.namesEnabled && settlements.points.length > 0) {
-      settlements.points = nameSettlements(settlements.points, current.seed);
-      settlements.stats.namesAssigned = settlements.points.length;
+      const autoNamed = nameSettlements(
+        settlements.points.filter((p) => p.name == null),
+        current.seed,
+      );
+      let autoIdx = 0;
+      let named = 0;
+      settlements.points = settlements.points.map((p) => {
+        if (p.name != null) return p;
+        const q = autoNamed[autoIdx];
+        autoIdx += 1;
+        named += 1;
+        return q;
+      });
+      settlements.stats.namesAssigned = named;
     }
     settlementsResult = settlements;
     if (settlements.stats.placed < settlements.stats.requested) {
@@ -470,7 +536,31 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
         ),
       );
     }
-    const rendered = renderBaseMap(current.spec, terrainResult, hydrologyResult, sketchMasksApplied, settlements.points);
+    if (settlements.stats.pinnedRelocated > 0) {
+      update(
+        warn(
+          current,
+          `Поселения: ${settlements.stats.pinnedRelocated} пришпиленных меток попали в воду и перенесены на ближайшую сушу`,
+        ),
+      );
+    }
+    if (settlements.stats.pinnedSkipped > 0) {
+      update(
+        warn(
+          current,
+          `Поселения: ${settlements.stats.pinnedSkipped} пришпиленных меток пропущены — суши рядом не нашлось`,
+        ),
+      );
+    }
+    if (settlements.stats.pinnedPlaced > settlements.stats.requested) {
+      update(
+        warn(
+          current,
+          `Поселения: пришпиленных меток больше лимита (${settlements.stats.pinnedPlaced} > ${settlements.stats.requested}) — размещены все`,
+        ),
+      );
+    }
+    const rendered = renderBaseMap(current.spec, terrainResult, hydrologyResult, sketchMasksApplied, settlements.points, undefined, hintMasksApplied);
     renderResult = rendered;
     renderStats = rendered.stats;
     const w = terrainResult.width;

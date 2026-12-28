@@ -9,7 +9,7 @@ import { runPipeline } from "../core/pregen/pipeline";
 import { defaultMapSpec, validateMapSpec } from "../core/pregen/validate";
 import { styleImageFiles, validatePackManifest } from "../core/pregen/sources";
 import { referenceList, referenceReadFile, referenceReadImage } from "../storage/references";
-import { SpecValidationError, type MapSpec, type PregenSketch } from "../core/pregen/types";
+import { SpecValidationError, type MapSpec, type PregenSketch, type SketchLabel } from "../core/pregen/types";
 import {
   addLegendType,
   addLocation,
@@ -636,6 +636,8 @@ export interface AppState {
   setPregenSpec: (spec: MapSpec) => void;
   /** Сохранить/удалить схему-набросок (итерация 19). */
   setPregenSketch: (sketch: PregenSketch | null) => void;
+  /** Заменить список текстовых меток схемы (итерация 30). */
+  setPregenSketchLabels: (labels: SketchLabel[]) => void;
   startPregenGeneration: () => Promise<void>;
   cancelPregenGeneration: () => void;
   /** Подставить спеку завершённой версии обратно в форму. */
@@ -2134,6 +2136,19 @@ export const useAppStore = create<AppState>()((set, get) => {
       const { project } = get();
       const pregen = project.pregen ?? { spec: defaultMapSpec(), versions: [] };
       set({ project: { ...project, pregen: { ...pregen, sketch } }, projectDirty: true });
+    },
+
+    setPregenSketchLabels: (labels) => {
+      const { project } = get();
+      const sketch = project.pregen?.sketch;
+      if (!sketch) return; // метки живут только на существующей схеме
+      set({
+        project: {
+          ...project,
+          pregen: { ...project.pregen!, sketch: { ...sketch, labels } },
+        },
+        projectDirty: true,
+      });
     },
 
     startPregenGeneration: async () => {

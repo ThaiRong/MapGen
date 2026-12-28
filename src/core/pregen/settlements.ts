@@ -14,6 +14,7 @@ import { createRng, hashSeed } from "../generation/rng";
 import type { MapSpec } from "./types";
 import type { DemResult } from "./terrain";
 import type { HydrologyResult } from "./hydrology";
+import type { PinnedSettlement } from "./sketchLabels";
 
 export const SETTLEMENTS_ALGO_VERSION = "25.1";
 
@@ -50,6 +51,12 @@ export interface SettlementStats {
   avgDistToRiverKm: number;
   /** Итерация 28: сколько названий присвоено (null — выключено). */
   namesAssigned: number | null;
+  /** Итерация 30: пришпиленные метками поселения. */
+  pinnedPlaced: number;
+  /** Итерация 30: перенесено с воды на ближайшую сушу. */
+  pinnedRelocated: number;
+  /** Итерация 30: пропущено (суши рядом не нашлось). */
+  pinnedSkipped: number;
 }
 
 export class SettlementsError extends Error {
@@ -95,6 +102,7 @@ export function placeSettlements(
   terrain: DemResult,
   hydrology: HydrologyResult | null,
   seed: string,
+  pinned: PinnedSettlement[] = [],
 ): { points: SettlementPoint[]; stats: SettlementStats } {
   const { width, height, dem, waterMask, cellSizeKm } = terrain;
   const n = width * height;
@@ -111,8 +119,11 @@ export function placeSettlements(
     avgDistToWaterKm: 0,
     avgDistToRiverKm: 0,
     namesAssigned: null,
+    pinnedPlaced: 0,
+    pinnedRelocated: 0,
+    pinnedSkipped: 0,
   };
-  if (requested === 0) {
+  if (requested === 0 && pinned.length === 0) {
     return { points: [], stats };
   }
 
@@ -124,6 +135,60 @@ export function placeSettlements(
     const cy = Math.min(height - 1, Math.max(0, y));
     return dem[cy * width + cx];
   };
+
+  const points: SettlementPoint[] = [];
+
+  // Итерация 30: пришпиленные метками-названиями поселения ставятся
+  // ПЕРВЫМИ (автодобор ниже учитывает их в minDistance). Пин в воде
+  // переносится кольцевым поиском на ближайшую сушу; суши нет —
+  // пропуск. Размер — середина градации, имя сохраняется (пайплайн
+  // НЕ перезаписывает его генератором названий).
+  if (pinned.length > 0) {
+    const pinnedSize = Math.max(
+      spec.settlements.minSize,
+      Math.min(spec.settlements.maxSize, Math.round((spec.settlements.minSize + spec.settlements.maxSize) / 2)),
+    );
+    const maxRing = Math.max(width, height);
+    for (const pin of pinned) {
+      const px = Math.min(width - 1, Math.max(0, Math.round(pin.x)));
+      const py = Math.min(height - 1, Math.max(0, Math.round(pin.y)));
+      let fx = px;
+      let fy = py;
+      if (waterMask[py * width + px] === 1) {
+        // Кольцевой поиск: max(|dx|, |dy|) === r, порядок dy,dx; r ↑.
+        let found = false;
+        for (let r = 1; r <= maxRing && !found; r += 1) {
+          for (let dy = -r; dy <= r && !found; dy += 1) {
+            for (let dx = -r; dx <= r && !found; dx += 1) {
+              if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+              const nx = px + dx;
+              const ny = py + dy;
+              if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+              if (waterMask[ny * width + nx] === 0) {
+                fx = nx;
+                fy = ny;
+                found = true;
+              }
+            }
+          }
+        }
+        if (!found) {
+          stats.pinnedSkipped += 1;
+          continue;
+        }
+        stats.pinnedRelocated += 1;
+      }
+      points.push({
+        x: fx,
+        y: fy,
+        size: pinnedSize,
+        distToWaterKm: distToMaskKm(waterMask, width, height, fx, fy, radiusCells, cellSizeKm),
+        distToRiverKm: distToMaskKm(riverMask, width, height, fx, fy, radiusCells, cellSizeKm),
+        name: pin.name,
+      });
+      stats.pinnedPlaced += 1;
+    }
+  }
 
   // a. Кандидаты: суша с уклоном не круче порога.
   interface Candidate {
@@ -174,10 +239,10 @@ export function placeSettlements(
   }
   candidates.sort((a, b) => b.score - a.score || a.y - b.y || a.x - b.x);
 
-  // d. Жадный отбор с minDistanceKm.
+  // d. Жадный отбор с minDistanceKm (пришпиленные точки уже в points
+  // и входят в лимит requested; сверх лимита — размещаются все пины).
   const minDistKm = spec.settlements.placement.minDistanceKm;
   const minDistCells = minDistKm / cellSizeKm;
-  const points: SettlementPoint[] = [];
   for (const c of candidates) {
     if (points.length >= requested) break;
     let ok = true;

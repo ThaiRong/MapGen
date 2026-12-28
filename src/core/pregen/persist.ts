@@ -10,7 +10,7 @@ import { markInterrupted } from "./jobs";
 import { isTerminalStatus } from "./jobs";
 import { tryValidateMapSpec } from "./validate";
 import { defaultMapSpec } from "./validate";
-import type { ArtifactMeta, GenerationVersion, JobProgress, JobStatus, MapSpec, PregenState } from "./types";
+import type { ArtifactMeta, GenerationVersion, JobProgress, JobStatus, MapSpec, PregenState, SketchLabel } from "./types";
 
 const STATUSES: JobStatus[] = [
   "queued",
@@ -111,11 +111,26 @@ export function tryValidatePregen(raw: unknown): PregenState | undefined {
       Number.isFinite(s.height) &&
       s.height > 0
     ) {
+      // Итерация 30: метки — необязательное поле; битые отбрасываются.
+      let labels: SketchLabel[] | undefined;
+      if (Array.isArray(s.labels)) {
+        labels = [];
+        for (const item of s.labels) {
+          if (!isRecord(item)) continue;
+          if (typeof item.id !== "string" || typeof item.text !== "string") continue;
+          if (typeof item.x !== "number" || !Number.isFinite(item.x)) continue;
+          if (typeof item.y !== "number" || !Number.isFinite(item.y)) continue;
+          if (item.x < 0 || item.x > 1 || item.y < 0 || item.y > 1) continue;
+          const kind = item.kind === "name" || item.kind === "hint" ? item.kind : "auto";
+          labels.push({ id: item.id, text: item.text, x: item.x, y: item.y, kind });
+        }
+      }
       sketch = {
         dataUrl: s.dataUrl,
         width: s.width,
         height: s.height,
         updatedAt: typeof s.updatedAt === "string" ? s.updatedAt : "",
+        ...(labels !== undefined ? { labels } : null),
       };
     }
   }

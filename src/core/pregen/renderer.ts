@@ -23,6 +23,7 @@ import type { HydrologyResult } from "./hydrology";
 import type { MapSpec } from "./types";
 import type { SketchGridMasks } from "./sketch";
 import type { SettlementPoint } from "./settlements";
+import type { HintGridMasks } from "./sketchLabels";
 
 export const RENDER_ALGO_VERSION = "22.1";
 
@@ -219,6 +220,8 @@ export function waterRgba(
 /**
  * Маска покрова: из схемы (итерация 19), иначе fBm-порог от доли
  * покрова по суше (seed версии, детерминировано).
+ * Итерация 30: поверх базовой маски применяются ориентиры —
+ * форс/подавление покрова в областях меток (вода всегда 0).
  */
 export function coverMask(
   kind: "forest" | "dry",
@@ -226,32 +229,45 @@ export function coverMask(
   sketch: SketchGridMasks | undefined,
   share: number,
   seed: string,
+  hints: HintGridMasks | null = null,
 ): Float32Array {
   const { width, height, waterMask } = terrain;
   const n = width * height;
+  let out: Float32Array;
   if (sketch) {
     const src = kind === "forest" ? sketch.forestMask : sketch.dryMask;
-    const out = new Float32Array(n);
+    out = new Float32Array(n);
     for (let i = 0; i < n; i += 1) out[i] = waterMask[i] === 1 ? 0 : src[i];
-    return out;
-  }
-  const s = hashSeed(`${seed}:${kind}`);
-  const freq = 6 / Math.max(width, height);
-  const values = new Float32Array(n);
-  const landIdx: number[] = [];
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const i = y * width + x;
-      if (waterMask[i] === 1) continue;
-      values[i] = fbm2(x * freq * width, y * freq * height, s, 4);
-      landIdx.push(i);
+  } else {
+    const s = hashSeed(`${seed}:${kind}`);
+    const freq = 6 / Math.max(width, height);
+    const values = new Float32Array(n);
+    const landIdx: number[] = [];
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const i = y * width + x;
+        if (waterMask[i] === 1) continue;
+        values[i] = fbm2(x * freq * width, y * freq * height, s, 4);
+        landIdx.push(i);
+      }
+    }
+    const sorted = landIdx.map((i) => values[i]).sort((a, b) => a - b);
+    const threshold = sorted.length > 0 ? sorted[Math.min(sorted.length - 1, Math.floor((1 - share) * (sorted.length - 1)))] : Infinity;
+    out = new Float32Array(n);
+    for (const i of landIdx) {
+      if (values[i] >= threshold) out[i] = 1;
     }
   }
-  const sorted = landIdx.map((i) => values[i]).sort((a, b) => a - b);
-  const threshold = sorted.length > 0 ? sorted[Math.min(sorted.length - 1, Math.floor((1 - share) * (sorted.length - 1)))] : Infinity;
-  const out = new Float32Array(n);
-  for (const i of landIdx) {
-    if (values[i] >= threshold) out[i] = 1;
+  if (hints) {
+    const force = kind === "forest" ? hints.forestForce : hints.dryForce;
+    for (let i = 0; i < n; i += 1) {
+      if (waterMask[i] === 1) continue;
+      if (kind === "forest" && hints.forestSuppress[i] === 1) {
+        out[i] = 0;
+      } else if (force[i] === 1) {
+        out[i] = 1;
+      }
+    }
   }
   return out;
 }
@@ -754,6 +770,7 @@ export function renderBaseMap(
   sketch: SketchGridMasks | undefined,
   settlements: SettlementPoint[] | null = null,
   style: RenderStyle = MODERN_TOPOGRAPHIC_STYLE,
+  hints: HintGridMasks | null = null,
 ): RenderResult {
   const { width, height, cellSizeKm, waterMask } = terrain;
   const n = width * height;
@@ -798,10 +815,10 @@ export function renderBaseMap(
     }
   }
   // 4. Сухие территории.
-  const dry = coverMask("dry", terrain, sketch, spec.cover.dryShare, terrain.stats.seed);
+  const dry = coverMask("dry", terrain, sketch, spec.cover.dryShare, terrain.stats.seed, hints);
   overlay(base, width, height, dry, style.dryColor, style.dryAlpha);
   // 5. Лес.
-  const forest = coverMask("forest", terrain, sketch, spec.cover.forestShare, terrain.stats.seed);
+  const forest = coverMask("forest", terrain, sketch, spec.cover.forestShare, terrain.stats.seed, hints);
   const forestLayer = forestRgba(forest, width, height, style);
   if (st.showForest) overlay(base, width, height, forest, style.forestColor, style.forestAlpha);
   // 6. Вода (поверх покрова).

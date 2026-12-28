@@ -184,6 +184,19 @@ import {
   sketchClassesToRgba,
   sketchWarnings,
 } from "../src/core/pregen/sketch";
+import {
+  assignLabels,
+  buildHintMasks,
+  HINT_EFFECTS,
+  LABEL_RADIUS_SHARE,
+  normalizeHintText,
+  pinnedSettlementsFromLabels,
+  resolveLabel,
+  SKETCH_LABELS_ALGO_VERSION,
+  WATER_BIAS_CLAMP,
+} from "../src/core/pregen/sketchLabels";
+import type { HintGridMasks } from "../src/core/pregen/sketchLabels";
+import type { SketchLabel } from "../src/core/pregen/types";
 import { MAX_VERSIONS, SpecValidationError } from "../src/core/pregen/types";
 import {
   defaultGridSettings,
@@ -4988,6 +5001,256 @@ const buildShpFixture = (): Uint8Array => {
   for (const art of removed!.artifacts) delete next[art.id];
   assert(!("art-1" in next) && "art-2" in next, "ит.29: contents очищен только от артефактов удалённой версии");
   assert("art-1" in contents && "art-2" in contents, "ит.29: исходный contents не мутирован");
+}
+
+/* ---------- Итерация 30: подписи на схеме — названия и ориентиры ---------- */
+
+// 80.1 Нормализация текста метки
+{
+  assert(normalizeHintText("  Ёлки  Иглы ") === "елки иглы", "ит.30: нормализация — тримминг, регистр, ё, пробелы");
+  assert(normalizeHintText("") === "", "ит.30: пустой текст нормализуется в пустой");
+}
+// 80.2 resolveLabel: auto по словарю, явные роли, фолбэк неизвестного ориентира
+{
+  const mk = (text: string, kind: SketchLabel["kind"]): SketchLabel => ({ id: "l1", text, x: 0.5, y: 0.5, kind });
+  const auto = resolveLabel(mk("Болото", "auto"));
+  assert(auto.kind === "hint" && auto.hintKey === "болото" && !auto.unknownHint, "ит.30: auto — словарное слово = ориентир");
+  const autoName = resolveLabel(mk("Прибрежск", "auto"));
+  assert(autoName.kind === "name" && autoName.hintKey === null, "ит.30: auto — слово вне словаря = название");
+  const forcedName = resolveLabel(mk("Болото", "name"));
+  assert(forcedName.kind === "name" && forcedName.hintKey === null, "ит.30: явная роль «название» побеждает словарь");
+  const forcedHint = resolveLabel(mk("хрень", "hint"));
+  assert(forcedHint.kind === "name" && forcedHint.unknownHint === true, "ит.30: неизвестный ориентир — фолбэк в название с флагом");
+  const hintDict = resolveLabel(mk("Пустыня", "hint"));
+  assert(hintDict.kind === "hint" && hintDict.hintKey === "пустыня", "ит.30: явный ориентир из словаря");
+}
+// 80.3 assignLabels: область ориентира — связный класс под точкой в круге; на суше — круг
+{
+  const w = 32;
+  const hgt = 32;
+  const cls = new Uint8Array(w * hgt); // суша (0)
+  // Прямоугольник леса 8..15 × 8..15.
+  for (let y = 8; y < 16; y += 1) for (let x = 8; x < 16; x += 1) cls[y * w + x] = SKETCH_CLASS.forest;
+  const hintLabel: SketchLabel = { id: "h", text: "Тайга", x: 12 / (w - 1), y: 12 / (hgt - 1), kind: "auto" };
+  const nameLabel: SketchLabel = { id: "n", text: "Деревня", x: 24 / (w - 1), y: 24 / (hgt - 1), kind: "name" };
+  const clsSnapshot = new Uint8Array(cls);
+  const a = assignLabels(cls, w, hgt, [hintLabel, nameLabel]);
+  const b = assignLabels(cls, w, hgt, [hintLabel, nameLabel]);
+  assert(JSON.stringify(a) === JSON.stringify(b), "ит.30: assignLabels детерминирован");
+  assert(cls.every((v, i) => v === clsSnapshot[i]), "ит.30: входной растр классов не мутирован");
+  const hintA = a[0];
+  assert(hintA.kind === "hint" && hintA.cells.length > 0, "ит.30: ориентир получил область");
+  assert(hintA.cells.every((i) => cls[i] === SKETCH_CLASS.forest), "ит.30: область ограничена одним классом");
+  const radius = Math.max(2, LABEL_RADIUS_SHARE * Math.max(w, hgt));
+  assert(
+    hintA.cells.every((i) => {
+      const x = i % w;
+      const y = (i - x) / w;
+      return (x - hintA.px) ** 2 + (y - hintA.py) ** 2 <= radius * radius + 1e-9;
+    }),
+    "ит.30: область усечена кругом радиуса R",
+  );
+  const nameA = a[1];
+  assert(nameA.kind === "name" && nameA.cells.length === 0, "ит.30: у метки-названия области нет");
+  // Метка на сушей (класс 0): круг радиуса R.
+  const landHint: SketchLabel = { id: "h2", text: "Болото", x: 24 / (w - 1), y: 4 / (hgt - 1), kind: "auto" };
+  const [landA] = assignLabels(cls, w, hgt, [landHint]);
+  assert(landA.cells.length > 20, "ит.30: на суше область ориентира — круг");
+  assert(
+    landA.cells.every((i) => {
+      const x = i % w;
+      const y = (i - x) / w;
+      return (x - landA.px) ** 2 + (y - landA.py) ** 2 <= radius * radius + 1e-9;
+    }),
+    "ит.30: круг на суше тоже усечён радиусом",
+  );
+}
+// 80.4 buildHintMasks: значения, клэмп сдвига, покров последней метки, null без ориентиров
+{
+  const w = 16;
+  const hgt = 16;
+  const cls = new Uint8Array(w * hgt);
+  const mk = (id: string, text: string, kind: SketchLabel["kind"], x = 0.5, y = 0.5): SketchLabel => ({ id, text, x, y, kind });
+  const swamp = assignLabels(cls, w, hgt, [mk("s", "Болото", "auto")]);
+  const masks = buildHintMasks(swamp, w, hgt)!;
+  assert(masks !== null, "ит.30: маски ориентиров собраны");
+  const center = 8 * w + 8;
+  assert(Math.abs(masks.amplitudeScale[center] - HINT_EFFECTS["болото"].amplitudeScale) < 1e-6, "ит.30: множитель амплитуды применён");
+  assert(Math.abs(masks.waterBias[center] - HINT_EFFECTS["болото"].waterBias) < 1e-6, "ит.30: сдвиг воды применён");
+  assert(masks.forestForce[center] === 1 && masks.dryForce[center] === 0, "ит.30: болото форсирует лес");
+  const outside = swamp[0].cells.includes(0) ? 1 : 0;
+  assert(masks.amplitudeScale[outside] === 1 && masks.waterBias[outside] === 0, "ит.30: вне области — дефолты");
+  // Клэмп: три пустыни в одной точке → сумма −0.75 → клэмп −WATER_BIAS_CLAMP; покров последней метки.
+  const trio = assignLabels(cls, w, hgt, [mk("d1", "Пустыня", "auto"), mk("d2", "Пустыня", "auto"), mk("d3", "Степь", "auto")]);
+  const m2 = buildHintMasks(trio, w, hgt)!;
+  assert(Math.abs(m2.waterBias[center] + WATER_BIAS_CLAMP) < 1e-6, "ит.30: сдвиг воды клэмпится");
+  assert(Math.abs(m2.amplitudeScale[center] - 0.7 * 0.7 * 0.5) < 1e-5, "ит.30: множители пересечений перемножаются");
+  assert(m2.dryForce[center] === 1 && m2.forestForce[center] === 0 && m2.forestSuppress[center] === 1, "ит.30: покров последней метки, подавление леса");
+  assert(m2.appliedHints.length === 3, "ит.30: appliedHints — по числу ориентиров");
+  const namesOnly = assignLabels(cls, w, hgt, [mk("n1", "Деревня", "auto")]);
+  assert(buildHintMasks(namesOnly, w, hgt) === null, "ит.30: без ориентиров — null (обратная совместимость)");
+}
+// 80.5 pinnedSettlementsFromLabels: только названия, пустой текст пропускается
+{
+  const w = 16;
+  const hgt = 16;
+  const cls = new Uint8Array(w * hgt);
+  const labels: SketchLabel[] = [
+    { id: "1", text: "Альбадор", x: 0.25, y: 0.25, kind: "auto" },
+    { id: "2", text: "Болото", x: 0.5, y: 0.5, kind: "auto" }, // ориентир — не поселение
+    { id: "3", text: "   ", x: 0.75, y: 0.75, kind: "name" }, // пустое имя — пропуск
+    { id: "4", text: "Вилы", x: 0.9, y: 0.9, kind: "name" },
+  ];
+  const pins = pinnedSettlementsFromLabels(assignLabels(cls, w, hgt, labels));
+  assert(pins.length === 2 && pins[0].name === "Альбадор" && pins[1].name === "Вилы", "ит.30: пришпилены только непустые названия");
+  assert(pins[0].x === Math.round(0.25 * (w - 1)) && pins[0].y === Math.round(0.25 * (hgt - 1)), "ит.30: координаты пришпиленной точки на сетке");
+}
+// 80.6 Terrain: ориентиры меняют рельеф/воду; обратная совместимость побайтово
+{
+  const spec = demSpec(64);
+  const grid = demGridSize(spec);
+  const n = grid.width * grid.height;
+  const mkMasks = (amplitude: number, bias: number): HintGridMasks => ({
+    width: grid.width,
+    height: grid.height,
+    amplitudeScale: new Float32Array(n).fill(amplitude),
+    waterBias: new Float32Array(n).fill(bias),
+    forestForce: new Uint8Array(n),
+    dryForce: new Uint8Array(n),
+    forestSuppress: new Uint8Array(n),
+    appliedHints: [{ label: "x", effect: "test", cells: n }],
+  });
+  const control = generateDem(spec, "seed-hint-ctl");
+  const legacy = generateDem(spec, "seed-hint-ctl", undefined, null, null);
+  assert(
+    control.dem.every((v, i) => v === legacy.dem[i]) && control.stats.waterShare === legacy.stats.waterShare,
+    "ит.30: вызов без ориентиров побайтово равен вызову с null",
+  );
+  // Сдвиг воды действует на ОБЛАСТЬ: вода перераспределяется в область
+  // ориентира (доли воды задаёт ползунок, ориентир направляет).
+  const regionMasks = (bias: number): HintGridMasks => {
+    const m = mkMasks(1, 0);
+    for (let i = 0; i < Math.floor(n / 2); i += 1) m.waterBias[i] = bias;
+    return m;
+  };
+  const swamp = generateDem(spec, "seed-hint-ctl", undefined, null, regionMasks(0.18));
+  const desert = generateDem(spec, "seed-hint-ctl", undefined, null, regionMasks(-0.25));
+  const waterInRegion = (r: typeof control): number => {
+    let c = 0;
+    for (let i = 0; i < Math.floor(n / 2); i += 1) if (r.waterMask[i] === 1) c += 1;
+    return c;
+  };
+  assert(waterInRegion(swamp) > waterInRegion(control), "ит.30: «болото» — вода смещается в область ориентира");
+  assert(waterInRegion(desert) < waterInRegion(control), "ит.30: «пустыня» — вода вытесняется из области");
+  assert(swamp.stats.hints !== null && swamp.stats.hints.length === 1, "ит.30: stats.hints заполнен");
+  assert(control.stats.hints === null, "ит.30: без ориентиров stats.hints — null");
+  const swamp2 = generateDem(spec, "seed-hint-ctl", undefined, null, regionMasks(0.18));
+  assert(swamp.dem.every((v, i) => v === swamp2.dem[i]), "ит.30: ориентиры детерминированы");
+}
+// 80.7 placeSettlements: пришпиленные метки — точка, релокация с воды, пропуск, лимит
+{
+  const w = 32;
+  const hgt = 32;
+  const dem: number[] = new Array(w * hgt).fill(50);
+  const spec = defaultMapSpec();
+  const tLand = manualTerrain(dem, w, hgt, [10 * w + 10]); // вода только в точке пина
+  const pinned = placeSettlements(spec, tLand, null, "seed-pin", [{ x: 10, y: 10, name: "Прибрежск" }]);
+  assert(pinned.stats.pinnedPlaced === 1 && pinned.stats.pinnedRelocated === 1, "ит.30: пин в воде перенесён на ближайшую сушу");
+  assert(pinned.points[0].name === "Прибрежск", "ит.30: пришпиленное имя сохранено");
+  assert(tLand.waterMask[Math.round(pinned.points[0].y) * w + Math.round(pinned.points[0].x)] === 0, "ит.30: перенос — именно на сушу");
+  const mid = Math.round((spec.settlements.minSize + spec.settlements.maxSize) / 2);
+  assert(pinned.points[0].size === mid, "ит.30: размер пришпиленного — середина градации");
+  const tWater = manualTerrain(dem, w, hgt, Array.from({ length: w * hgt }, (_, i) => i));
+  const skipped = placeSettlements(spec, tWater, null, "seed-pin", [{ x: 5, y: 5, name: "Утопия" }]);
+  assert(skipped.stats.pinnedSkipped === 1 && skipped.points.length === 0, "ит.30: полная вода — пин пропущен");
+  // Пины входят в лимит count и ставятся первыми.
+  const spec1 = { ...spec, settlements: { ...spec.settlements, count: 1 } };
+  const tAllLand = manualTerrain(dem, w, hgt, []);
+  const res1 = placeSettlements(spec1, tAllLand, null, "seed-pin", [{ x: 3, y: 3, name: "Первск" }]);
+  assert(res1.stats.placed === 1 && res1.points[0].name === "Первск", "ит.30: пин входит в лимит размещения");
+  const exact = placeSettlements(spec1, tAllLand, null, "seed-pin", [{ x: 8, y: 8, name: "Точск" }]);
+  assert(exact.stats.pinnedRelocated === 0 && exact.points[0].x === 8 && exact.points[0].y === 8, "ит.30: пин на суше стоит точно на месте");
+  assert(exact.stats.pinnedPlaced === 1, "ит.30: pinnedPlaced считается");
+}
+// 80.8 Пайплайн: метки → ориентиры + пришпиленное поселение + артефакт sketch_labels.json
+{
+  const spec = defaultMapSpec();
+  spec.output.internalGridMax = 128;
+  spec.sketch.enabled = true;
+  spec.sketch.source = "drawn";
+  const labels: SketchLabel[] = [
+    // Низ справа — суша в тестовой схеме (x≥8, y≥8 растра 16×16).
+    { id: "l1", text: "Болото", x: 0.75, y: 0.75, kind: "auto" },
+    // Левая половина — вода: пин должен быть перенесён.
+    { id: "l2", text: "Утёсово", x: 0.2, y: 0.5, kind: "name" },
+  ];
+  let job = createJob("pg-labels-1", spec, "seed-plbl", "2026-12-21T00:00:00.000Z");
+  const res = await runPipeline(job, {
+    onUpdate: (j) => { job = j; },
+    shouldAbort: () => false,
+    sleep: () => Promise.resolve(),
+    now: () => "2026-12-21T00:00:01.000Z",
+    encodePng: (rgba, w, h) => `data:image/png;fake,${w}x${h}:${rgba.length}`,
+    sketch: { dataUrl: "data:image/png;fake,sketch", width: SKETCH_TEST_W, height: SKETCH_TEST_H, labels },
+    decodeSketchImage: () =>
+      Promise.resolve({ rgba: makeTestSketchRgba(), width: SKETCH_TEST_W, height: SKETCH_TEST_H }),
+  });
+  const names = res.version.artifacts.map((a) => a.name);
+  assert(names.includes("sketch_labels.json"), "ит.30: артефакт sketch_labels.json создан");
+  const labelsArt = res.version.artifacts.find((a) => a.name === "sketch_labels.json")!;
+  const parsed = JSON.parse(res.contents[labelsArt.id]) as {
+    algoVersion: string;
+    labels: { text: string; kind: string; hintKey: string | null; cells: number }[];
+    appliedHints: { label: string; effect: string; cells: number }[];
+  };
+  assert(parsed.algoVersion === SKETCH_LABELS_ALGO_VERSION, "ит.30: algoVersion меток записан");
+  assert(parsed.labels.find((l) => l.text === "Болото")?.hintKey === "болото", "ит.30: ориентир распознан в артефакте");
+  assert(parsed.appliedHints.length === 1 && parsed.appliedHints[0].effect === "болото", "ит.30: appliedHints в артефакте");
+  const tStats = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "terrain_stats.json")!.id]) as { hints: { effect: string }[] | null };
+  assert(tStats.hints !== null && tStats.hints[0].effect === "болото", "ит.30: terrain_stats содержит применённые ориентиры");
+  assert(res.version.warnings.some((w) => w.includes("перенесены на ближайшую сушу")), "ит.30: предупреждение о переносе пина с воды");
+  const sStats = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "settlements_stats.json")!.id]) as { pinnedPlaced: number; pinnedRelocated: number };
+  assert(sStats.pinnedPlaced === 1 && sStats.pinnedRelocated === 1, "ит.30: статистика пришпиленных поселений записана");
+  const sGeo = JSON.parse(res.contents[res.version.artifacts.find((a) => a.name === "settlements.geojson")!.id]) as {
+    features: { properties: { name: string | null } }[];
+  };
+  assert(sGeo.features.some((f) => f.properties.name === "Утёсово"), "ит.30: пришпиленное имя в settlements.geojson");
+}
+// 80.9 Persist: метки переживают roundtrip, битые отбрасываются
+{
+  const sketch = {
+    dataUrl: "data:image/png;base64,AAA",
+    width: 512,
+    height: 512,
+    updatedAt: "2026-12-21T00:00:00.000Z",
+    labels: [
+      { id: "l1", text: "Болото", x: 0.5, y: 0.5, kind: "auto" },
+      { id: "l2", text: "Деревня", x: 0.25, y: 0.25, kind: "name" },
+    ],
+  };
+  const ok = tryValidatePregen({ spec: defaultMapSpec(), versions: [], sketch });
+  assert(ok?.sketch?.labels?.length === 2, "ит.30: метки переживают валидацию проекта");
+  assert(ok?.sketch?.labels?.[1].kind === "name", "ит.30: роль метки сохранена");
+  const withBroken = tryValidatePregen({
+    spec: defaultMapSpec(),
+    versions: [],
+    sketch: {
+      ...sketch,
+      labels: [
+        { id: "ok", text: "Деревня", x: 0.1, y: 0.1, kind: "hint" },
+        { id: "bad", text: 42, x: 0.2, y: 0.2 },
+        { id: "bad2", text: "x", x: 5, y: 0.2 },
+        { id: "bad3" },
+      ],
+    },
+  });
+  assert(withBroken?.sketch?.labels?.length === 1 && withBroken.sketch.labels[0].id === "ok", "ит.30: битые метки отброшены, валидные сохранены");
+  const noLabels = tryValidatePregen({
+    spec: defaultMapSpec(),
+    versions: [],
+    sketch: { dataUrl: "data:image/png;base64,AAA", width: 512, height: 512 },
+  });
+  assert(noLabels?.sketch?.labels === undefined, "ит.30: отсутствие меток — миграция без поля");
 }
 
 console.log(`\nВсе ${passed} проверок пройдены`);

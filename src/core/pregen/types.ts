@@ -230,6 +230,19 @@ export interface PregenSketch {
   height: number;
   /** Метка UI-слоя; в детерминизме ядра не участвует. */
   updatedAt: string;
+  /** Итерация 30: текстовые метки (названия/ориентиры), координаты 0..1. */
+  labels?: SketchLabel[];
+}
+
+/** Текстовая метка на схеме-наброске (итерация 30). */
+export interface SketchLabel {
+  id: string;
+  text: string;
+  /** Нормированные координаты на растре схемы (0..1). */
+  x: number;
+  y: number;
+  /** Роль: auto — по словарю ориентиров; name/hint — принудительно. */
+  kind: "auto" | "name" | "hint";
 }
 
 /** Состояние прегенерации в проекте (Project.pregen). */

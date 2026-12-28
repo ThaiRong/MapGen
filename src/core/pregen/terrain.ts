@@ -42,6 +42,7 @@ import { hashSeed } from "../generation/rng";
 import type { MapSpec } from "./types";
 import type { SketchGridMasks } from "./sketch";
 import type { CoastlineProfile } from "./structure";
+import type { HintGridMasks } from "./sketchLabels";
 
 export const TERRAIN_ALGO_VERSION = "20.1";
 /** Допуск финальной нормализации максимума суши (0.5%). */
@@ -80,6 +81,8 @@ export interface DemStats {
     dryShare: number;
     uncertainShare: number;
   } | null;
+  /** Итерация 30: применённые ориентиры генерации (null — не было). */
+  hints: { label: string; effect: string; cells: number }[] | null;
 }
 
 export interface DemResult {
@@ -155,6 +158,7 @@ export function generateDem(
   seed: string,
   sketch?: SketchGridMasks,
   structure: CoastlineProfile | null = null,
+  hints: HintGridMasks | null = null,
 ): DemResult {
   const { width, height } = demGridSize(spec);
   const cellSizeKm = spec.territory.widthKm / width;
@@ -162,6 +166,11 @@ export function generateDem(
   if (sketch && (sketch.width !== width || sketch.height !== height)) {
     throw new DemError(
       `Маски схемы ${sketch.width}×${sketch.height} не совпадают с сеткой DEM ${width}×${height}`,
+    );
+  }
+  if (hints && (hints.width !== width || hints.height !== height)) {
+    throw new DemError(
+      `Маски ориентиров ${hints.width}×${hints.height} не совпадают с сеткой DEM ${width}×${height}`,
     );
   }
 
@@ -211,6 +220,11 @@ export function generateDem(
       if (sketch && amp > 0) {
         amp = clamp01(amp * (0.2 + 0.8 * sketch.mountainMask[i]));
       }
+      // Итерация 30: ориентиры масштабируют амплитуду рельефа области
+      // (болото 0.3 / горы 1.5 и т.п.; пересечения перемножены заранее).
+      if (hints && amp > 0) {
+        amp = clamp01(amp * hints.amplitudeScale[i]);
+      }
       const plain = fbm2(wx * plainFreq, wy * plainFreq, s + 404, octaves);
       const ridged =
         amp > 0
@@ -228,17 +242,26 @@ export function generateDem(
   // Порог воды — квантиль поля (с поправкой на влажность биомов).
   // Итерация 19: принудительные вода/суша схемы исключены из пула;
   // пустой пул — порог не нужен (вода только принудительная).
+  // Итерация 30: сдвиг сырой высоты к воде от ориентиров (>0 — сырее);
+  // без ориентиров eff — тот же массив (поведение побайтово прежнее).
+  const eff = hints ? Float32Array.from(raw) : raw;
+  if (hints) {
+    for (let i = 0; i < n; i += 1) {
+      const bias = hints.waterBias[i];
+      if (bias !== 0) eff[i] = raw[i] - bias * landRange;
+    }
+  }
   const waterShareTarget = clamp01(spec.water.landWaterRatio + moistureShift * 0.2);
   let threshold: number;
   if (sketch) {
     const pool: number[] = [];
     for (let i = 0; i < n; i += 1) {
-      if (sketch.waterMask[i] === 0 && sketch.landMask[i] === 0) pool.push(raw[i]);
+      if (sketch.waterMask[i] === 0 && sketch.landMask[i] === 0) pool.push(eff[i]);
     }
     pool.sort((a, b) => a - b);
     threshold = pool.length > 0 ? quantile(new Float32Array(pool), waterShareTarget) : -Infinity;
   } else {
-    const sorted = new Float32Array(raw).sort();
+    const sorted = new Float32Array(eff).sort();
     threshold = quantile(sorted, waterShareTarget);
   }
 
@@ -247,14 +270,14 @@ export function generateDem(
   for (let i = 0; i < n; i += 1) {
     const forcedWater = sketch !== undefined && sketch.waterMask[i] === 1;
     const forcedLand = sketch !== undefined && sketch.landMask[i] === 1;
-    if (forcedWater || (!forcedLand && raw[i] <= threshold)) {
+    if (forcedWater || (!forcedLand && eff[i] <= threshold)) {
       waterMask[i] = 1;
       dem[i] = sea;
     } else {
       // Принудительная суша не опускается ниже уровня моря; при пустом
       // пуле (threshold = -Infinity) высоты считаются от нуля поля.
       const base = threshold === -Infinity ? 0 : threshold;
-      dem[i] = sea + Math.max(0, raw[i] - base);
+      dem[i] = sea + Math.max(0, eff[i] - base);
     }
   }
 
@@ -335,6 +358,7 @@ export function generateDem(
           uncertainShare: sketch.uncertainShare,
         }
       : null,
+    hints: hints ? hints.appliedHints : null,
   };
   return { dem, waterMask, width, height, cellSizeKm, stats };
 }

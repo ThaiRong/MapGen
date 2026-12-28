@@ -19,7 +19,8 @@ import {
   SKETCH_PALETTE,
   sketchWarnings,
 } from "../core/pregen/sketch";
-import type { MapSpec } from "../core/pregen/types";
+import { resolveLabel } from "../core/pregen/sketchLabels";
+import type { MapSpec, SketchLabel } from "../core/pregen/types";
 import { useAppStore } from "../state/store";
 import ConfirmDialog from "./ConfirmDialog";
 
@@ -30,7 +31,7 @@ const UNDO_LIMIT = 32;
 /** Debounce сохранения dataUrl в проект, мс. */
 const SAVE_DEBOUNCE_MS = 500;
 
-type Tool = { kind: "brush" | "fill"; classId: number | "eraser" };
+type Tool = { kind: "brush" | "fill" | "text"; classId: number | "eraser" };
 
 /** Размер растра схемы по пропорциям территории. */
 export function sketchRasterSize(spec: MapSpec): { width: number; height: number } {
@@ -46,7 +47,10 @@ function hex(c: [number, number, number]): string {
 
 export default function SketchEditor({ spec, patch }: { spec: MapSpec; patch: (p: Partial<MapSpec>) => void }) {
   const setPregenSketch = useAppStore((s) => s.setPregenSketch);
+  const setPregenSketchLabels = useAppStore((s) => s.setPregenSketchLabels);
   const existing = useAppStore((s) => s.project.pregen?.sketch);
+  // Итерация 30: текстовые метки схемы (названия/ориентиры).
+  const labels = existing?.labels ?? [];
 
   const [{ width, height }] = useState(() => sketchRasterSize(spec));
   const rasterRef = useRef<HTMLCanvasElement | null>(null); // растр 1:1
@@ -62,6 +66,9 @@ export default function SketchEditor({ spec, patch }: { spec: MapSpec; patch: (p
   const [confirmClear, setConfirmClear] = useState(false); // подтверждение очистки (итерация 29)
   const [diag, setDiag] = useState<{ shares: ReturnType<typeof classifyRgba>["shares"]; warnings: string[] } | null>(null);
   const [, setUndoTick] = useState(0); // перерисовка кнопок undo/redo
+  // Итерация 30: точка, куда добавляется новая метка (нормированные 0..1).
+  const [pendingLabel, setPendingLabel] = useState<{ x: number; y: number } | null>(null);
+  const [labelDraft, setLabelDraft] = useState("");
 
   /** Инициализация растра: существующая схема или прозрачное (суша). */
   useEffect(() => {
@@ -99,7 +106,30 @@ export default function SketchEditor({ spec, patch }: { spec: MapSpec; patch: (p
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, display.width, display.height);
     ctx.drawImage(raster, 0, 0, display.width, display.height);
-  }, [width, height, zoom]);
+    // Итерация 30: метки поверх растра (точка + текст с обводкой).
+    const fontPx = Math.max(8, 9 * zoom);
+    ctx.font = `${fontPx}px sans-serif`;
+    ctx.textBaseline = "bottom";
+    const drawMarker = (nx: number, ny: number, text: string): void => {
+      const px = nx * (width - 1) * zoom;
+      const py = ny * (height - 1) * zoom;
+      ctx.fillStyle = "#ffffff";
+      ctx.strokeStyle = "#000000";
+      ctx.beginPath();
+      ctx.arc(px, py, Math.max(2, 2 * zoom), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      if (text !== "") {
+        ctx.lineWidth = Math.max(2, fontPx / 5);
+        ctx.strokeText(text, px + 4, py - 2);
+        ctx.fillText(text, px + 4, py - 2);
+      }
+    };
+    for (const label of labels) {
+      drawMarker(label.x, label.y, label.text);
+    }
+    if (pendingLabel) drawMarker(pendingLabel.x, pendingLabel.y, "");
+  }, [width, height, zoom, labels, pendingLabel]);
 
   useEffect(() => {
     redraw();
@@ -121,11 +151,15 @@ export default function SketchEditor({ spec, patch }: { spec: MapSpec; patch: (p
     saveTimerRef.current = setTimeout(() => {
       const raster = rasterRef.current;
       if (!raster) return;
+      // Метки (итерация 30) живут в проекте отдельно от растра —
+      // переносим актуальные из стора, чтобы не стереть их перезаписью.
+      const currentLabels = useAppStore.getState().project.pregen?.sketch?.labels;
       setPregenSketch({
         dataUrl: raster.toDataURL("image/png"),
         width,
         height,
         updatedAt: new Date().toISOString(),
+        ...(currentLabels !== undefined ? { labels: currentLabels } : null),
       });
       patch({ sketch: { ...spec.sketch, enabled: spec.sketch.enabled, source: spec.sketch.source ?? "drawn" } });
       refreshDiag();
@@ -252,13 +286,22 @@ export default function SketchEditor({ spec, patch }: { spec: MapSpec; patch: (p
     (e: React.PointerEvent<HTMLCanvasElement>) => {
       const pt = eventToRaster(e);
       if (!pt) return;
+      // Итерация 30: текстовый инструмент — точка для новой метки.
+      if (tool.kind === "text") {
+        setPendingLabel({
+          x: pt.x / Math.max(1, width - 1),
+          y: pt.y / Math.max(1, height - 1),
+        });
+        setLabelDraft("");
+        return;
+      }
       e.currentTarget.setPointerCapture(e.pointerId);
       pushUndo();
       drawingRef.current = true;
       paintAt(pt.x, pt.y);
       redraw();
     },
-    [eventToRaster, pushUndo, paintAt, redraw],
+    [tool.kind, eventToRaster, pushUndo, paintAt, redraw, width, height],
   );
 
   const onPointerMove = useCallback(
@@ -309,6 +352,38 @@ export default function SketchEditor({ spec, patch }: { spec: MapSpec; patch: (p
     [pushUndo, redraw, scheduleSave, width, height, patch, spec.sketch],
   );
 
+  // Итерация 30: действия с текстовыми метками (названия/ориентиры).
+  const addLabel = useCallback(() => {
+    if (!pendingLabel) return;
+    const text = labelDraft.trim();
+    if (text === "") return;
+    setPregenSketchLabels([
+      ...labels,
+      { id: crypto.randomUUID(), text, x: pendingLabel.x, y: pendingLabel.y, kind: "auto" },
+    ]);
+    setPendingLabel(null);
+    setLabelDraft("");
+  }, [pendingLabel, labelDraft, labels, setPregenSketchLabels]);
+
+  const cycleLabelKind = useCallback(
+    (id: string) => {
+      const order: SketchLabel["kind"][] = ["auto", "name", "hint"];
+      setPregenSketchLabels(
+        labels.map((l) =>
+          l.id === id ? { ...l, kind: order[(order.indexOf(l.kind) + 1) % order.length] } : l,
+        ),
+      );
+    },
+    [labels, setPregenSketchLabels],
+  );
+
+  const removeLabel = useCallback(
+    (id: string) => {
+      setPregenSketchLabels(labels.filter((l) => l.id !== id));
+    },
+    [labels, setPregenSketchLabels],
+  );
+
   const paletteBtn = (id: number | "eraser", label: string, color: string) => {
     const active = tool.classId === id;
     return (
@@ -347,6 +422,13 @@ export default function SketchEditor({ spec, patch }: { spec: MapSpec; patch: (p
         <button className={`mini${tool.kind === "fill" ? " primary" : ""}`} onClick={() => setTool((t) => ({ ...t, kind: "fill" }))}>
           Заливка
         </button>
+        <button
+          className={`mini${tool.kind === "text" ? " primary" : ""}`}
+          onClick={() => setTool((t) => ({ ...t, kind: "text" }))}
+          title="Текстовая метка: название поселения или ориентир генерации (Болото, Джунгли, Пустыня…)"
+        >
+          Текст
+        </button>
         <label className="hint" style={{ display: "flex", gap: 4, alignItems: "center" }}>
           Размер: {brushSize}
           <input type="range" min={1} max={25} step={2} value={brushSize} onChange={(e) => setBrushSize(Number(e.target.value))} style={{ width: 70 }} />
@@ -374,13 +456,68 @@ export default function SketchEditor({ spec, patch }: { spec: MapSpec; patch: (p
       <div style={{ overflow: "auto", maxHeight: 320, border: "1px solid var(--border, #444)", borderRadius: 3, alignSelf: "flex-start" }}>
         <canvas
           ref={displayRef}
-          style={{ display: "block", touchAction: "none", cursor: "crosshair", background: "repeating-conic-gradient(#3a3a3a 0 25%, #2c2c2c 0 50%) 0 0 / 16px 16px" }}
+          style={{ display: "block", touchAction: "none", cursor: tool.kind === "text" ? "text" : "crosshair", background: "repeating-conic-gradient(#3a3a3a 0 25%, #2c2c2c 0 50%) 0 0 / 16px 16px" }}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
         />
       </div>
+      {pendingLabel && (
+        <div style={{ display: "flex", gap: 4, alignItems: "center", margin: "4px 0" }}>
+          <span className="hint">Новая метка:</span>
+          <input
+            autoFocus
+            type="text"
+            value={labelDraft}
+            placeholder="Название или ориентир (Болото, Пустыня…)"
+            onChange={(e) => setLabelDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") addLabel();
+              if (e.key === "Escape") setPendingLabel(null);
+            }}
+            style={{ flex: 1, maxWidth: 260 }}
+          />
+          <button className="mini primary" onClick={addLabel} disabled={labelDraft.trim() === ""}>
+            Добавить
+          </button>
+          <button className="mini" onClick={() => setPendingLabel(null)}>
+            Отмена
+          </button>
+        </div>
+      )}
+      {labels.length > 0 && (
+        <div style={{ margin: "4px 0" }}>
+          {labels.map((label) => {
+            const resolved = resolveLabel(label);
+            const badge =
+              resolved.kind === "hint"
+                ? `ориентир: ${resolved.hintKey}`
+                : "название";
+            return (
+              <div key={label.id} style={{ display: "flex", gap: 6, alignItems: "center", margin: "2px 0" }}>
+                <button
+                  className="mini"
+                  title="Сменить роль метки: авто → название → ориентир"
+                  onClick={() => cycleLabelKind(label.id)}
+                >
+                  {label.kind === "auto" ? "авто" : label.kind === "name" ? "назв." : "ориент."}
+                </button>
+                <span>{label.text}</span>
+                <span
+                  className="hint"
+                  style={resolved.unknownHint ? { color: "var(--warning, #e5c07b)" } : undefined}
+                >
+                  {resolved.unknownHint ? "не из словаря — станет названием" : badge}
+                </span>
+                <button className="mini" title="Удалить метку" onClick={() => removeLabel(label.id)}>
+                  ✕
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
       <div className="hint">
         Приоритет: схема жёстко ограничивает генерацию — ползунки перераспределяются в её пределах.
         Прозрачный фон = суша. Растр {width}×{height} (пропорции территории).
