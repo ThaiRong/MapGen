@@ -244,6 +244,7 @@ export function generateDem(
   // пустой пул — порог не нужен (вода только принудительная).
   // Итерация 30: сдвиг сырой высоты к воде от ориентиров (>0 — сырее);
   // без ориентиров eff — тот же массив (поведение побайтово прежнее).
+  // Фикс F8: пул — Float32Array (без JS Array в куче на больших сетках).
   const eff = hints ? Float32Array.from(raw) : raw;
   if (hints) {
     for (let i = 0; i < n; i += 1) {
@@ -254,12 +255,17 @@ export function generateDem(
   const waterShareTarget = clamp01(spec.water.landWaterRatio + moistureShift * 0.2);
   let threshold: number;
   if (sketch) {
-    const pool: number[] = [];
+    const poolBuf = new Float32Array(n);
+    let poolLen = 0;
     for (let i = 0; i < n; i += 1) {
-      if (sketch.waterMask[i] === 0 && sketch.landMask[i] === 0) pool.push(eff[i]);
+      if (sketch.waterMask[i] === 0 && sketch.landMask[i] === 0) {
+        poolBuf[poolLen] = eff[i];
+        poolLen += 1;
+      }
     }
-    pool.sort((a, b) => a - b);
-    threshold = pool.length > 0 ? quantile(new Float32Array(pool), waterShareTarget) : -Infinity;
+    const pool = poolBuf.subarray(0, poolLen);
+    pool.sort();
+    threshold = poolLen > 0 ? quantile(pool, waterShareTarget) : -Infinity;
   } else {
     const sorted = new Float32Array(eff).sort();
     threshold = quantile(sorted, waterShareTarget);
@@ -321,14 +327,20 @@ export function generateDem(
   assertDemFinite(dem);
 
   // Статистика собирается по финальному DEM (после нормализации).
-  const landValues: number[] = [];
+  // Фикс F8: значения суши — Float32Array (без JS Array на больших сетках).
+  const landBuf = new Float32Array(n);
+  let landCount = 0;
   for (let i = 0; i < n; i += 1) {
-    if (!waterMask[i]) landValues.push(dem[i]);
+    if (!waterMask[i]) {
+      landBuf[landCount] = dem[i];
+      landCount += 1;
+    }
   }
-  landValues.sort((a, b) => a - b);
+  const landValues = landBuf.subarray(0, landCount);
+  landValues.sort();
   const p = (q: number): number | null =>
-    landValues.length === 0 ? null : landValues[Math.min(landValues.length - 1, Math.floor(q * (landValues.length - 1)))];
-  const landMaxFinal = landValues.length > 0 ? landValues[landValues.length - 1] : null;
+    landCount === 0 ? null : landValues[Math.min(landCount - 1, Math.floor(q * (landCount - 1)))];
+  const landMaxFinal = landCount > 0 ? landValues[landCount - 1] : null;
   const elevationError =
     landMaxFinal !== null && hasLand && rawLandMax > sea
       ? Math.abs(landMaxFinal - maxElev) / Math.max(1, maxElev - sea)
@@ -340,7 +352,7 @@ export function generateDem(
     width,
     height,
     cellSizeKm,
-    waterShare: n > 0 ? (n - landValues.length) / n : 0,
+    waterShare: n > 0 ? (n - landCount) / n : 0,
     landMin: p(0),
     landMax: landMaxFinal,
     landP50: p(0.5),

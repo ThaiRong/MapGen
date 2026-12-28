@@ -345,6 +345,12 @@ function formatSize(size: number): string {
 
 /* ================= Секции формы ================= */
 
+/** Фикс F10: число знаков после запятой из шага (0.05 → 2, 1 → 0, потолок 3). */
+function decimalsForStep(step: number): number {
+  if (step >= 1) return 0;
+  return Math.min(3, Math.max(1, Math.ceil(-Math.log10(step))));
+}
+
 function Slider({
   label,
   value,
@@ -360,12 +366,26 @@ function Slider({
   max?: number;
   step?: number;
 }) {
+  // Фикс F10: значение — фиксированный формат и фиксированная ширина
+  // (tabular-nums), чтобы подпись не прыгала при перетаскивании.
+  const text = value.toFixed(decimalsForStep(step));
   return (
     <div className="field">
       <label>
-        {label}: {value}
+        {label}:{" "}
+        <span style={{ display: "inline-block", minWidth: "3.2em", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+          {text}
+        </span>
       </label>
-      <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} />
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        style={{ width: "100%" }}
+      />
     </div>
   );
 }
@@ -529,7 +549,7 @@ function BiomesSection({ spec, patch }: { spec: MapSpec; patch: (p: Partial<MapS
             <input type="checkbox" checked onChange={() => toggle(b.id, false)} />
             {b.name} — вес: {b.weight.toFixed(2)}
           </label>
-          <input type="range" min={0} max={1} step={0.05} value={b.weight} onChange={(e) => setWeight(b.id, Number(e.target.value))} />
+          <input type="range" min={0} max={1} step={0.05} value={b.weight} onChange={(e) => setWeight(b.id, Number(e.target.value))} style={{ width: "100%" }} />
         </div>
       ))}
       <div style={{ display: "flex", gap: 6 }}>
@@ -547,11 +567,11 @@ function SettlementsSection({ spec, patch }: { spec: MapSpec; patch: (p: Partial
       <NumberField label="Количество" value={s.count} min={0} max={10000} onChange={(v) => patch({ settlements: { ...s, count: v } })} />
       <div className="field">
         <label>Минимальный размер: {settlementSizeLabel(s.minSize)}</label>
-        <input type="range" min={1} max={10} step={1} value={s.minSize} onChange={(e) => patch({ settlements: { ...s, minSize: Number(e.target.value) } })} />
+        <input type="range" min={1} max={10} step={1} value={s.minSize} onChange={(e) => patch({ settlements: { ...s, minSize: Number(e.target.value) } })} style={{ width: "100%" }} />
       </div>
       <div className="field">
         <label>Максимальный размер: {settlementSizeLabel(s.maxSize)}</label>
-        <input type="range" min={1} max={10} step={1} value={s.maxSize} onChange={(e) => patch({ settlements: { ...s, maxSize: Number(e.target.value) } })} />
+        <input type="range" min={1} max={10} step={1} value={s.maxSize} onChange={(e) => patch({ settlements: { ...s, maxSize: Number(e.target.value) } })} style={{ width: "100%" }} />
       </div>
       <label className="field" style={{ display: "flex", gap: 6 }}>
         <input type="checkbox" checked={s.placement.nearWater} onChange={(e) => patch({ settlements: { ...s, placement: { ...s.placement, nearWater: e.target.checked } } })} />

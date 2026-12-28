@@ -268,7 +268,9 @@ pub fn load_autosave(app: AppHandle) -> Result<Option<String>, String> {
 const ALLOWED_DOWNLOAD_HOSTS: [&str; 2] = ["www.naturalearthdata.com", "naturalearth.s3.amazonaws.com"];
 /// ТЗ §12: max_download_mb.
 const MAX_DOWNLOAD_BYTES: u64 = 500 * 1024 * 1024;
-const DOWNLOAD_TIMEOUT_SECS: u64 = 60;
+/// Фикс F9: таймаут установления соединения и таймаут одного чтения.
+const DOWNLOAD_CONNECT_TIMEOUT_SECS: u64 = 30;
+const DOWNLOAD_READ_TIMEOUT_SECS: u64 = 120;
 
 fn references_dir() -> Result<PathBuf, String> {
     let home = dirs::home_dir().ok_or("Не удалось определить домашнюю папку")?;
@@ -475,10 +477,25 @@ pub fn reference_download(manifest_json: String) -> Result<String, String> {
     if !ALLOWED_DOWNLOAD_HOSTS.contains(&host) {
         return Err(format!("Хост «{host}» вне allowlist (ТЗ §12)"));
     }
+    // Фикс F9: раздельные таймауты вместо общего — общий таймаут убивал
+    // устойчивые медленные скачивания больших паков (style-пак NE2 ~194 МБ
+    // при лимите 60 с требовал >3,2 МБ/с). timeout_read — таймаут ОДНОГО
+    // чтения: живое соединение не обрывается, зависшее — отваливается.
     let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(DOWNLOAD_TIMEOUT_SECS))
+        .timeout_connect(std::time::Duration::from_secs(DOWNLOAD_CONNECT_TIMEOUT_SECS))
+        .timeout_read(std::time::Duration::from_secs(DOWNLOAD_READ_TIMEOUT_SECS))
         .build();
-    let response = agent.get(&url).call().map_err(|e| format!("Скачивание не удалось: {e}"))?;
+    let size_hint = manifest
+        .get("sizeHintBytes")
+        .and_then(|v| v.as_u64())
+        .map(|b| format!(" (размер ~{} МБ)", b / (1024 * 1024)))
+        .unwrap_or_default();
+    let response = agent.get(&url).call().map_err(|e| {
+        format!(
+            "Скачивание не удалось: {e}. Соединение слишком медленное или прервано{size_hint}; \
+             попробуйте позже или добавьте пак папкой вручную"
+        )
+    })?;
     let mut bytes: Vec<u8> = Vec::new();
     use std::io::Read;
     response

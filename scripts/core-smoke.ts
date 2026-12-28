@@ -104,7 +104,7 @@ import { clipByFogMask, clipPolygonToRect, clipPolylineToRect, revealedRectsForB
 import { assertSafeArtifactName, buildProvenanceJson, buildRequestJson, PLACEHOLDER_PNG_DATAURL } from "../src/core/pregen/artifacts";
 import { createJob, markInterrupted, pushVersion, removeVersion, renameVersion } from "../src/core/pregen/jobs";
 import { HOTKEYS, hotkeysByContext, validateHotkeys } from "../src/core/ui/hotkeys";
-import { bytesToBase64, runPipeline } from "../src/core/pregen/pipeline";
+import { bytesToBase64, estimatePipelineMemoryMb, PIPELINE_MEMORY_BUDGET_MB, runPipeline } from "../src/core/pregen/pipeline";
 import { demToRgba } from "../src/core/pregen/demPreview";
 import { tryValidatePregen } from "../src/core/pregen/persist";
 import { aspectMismatch, defaultMapSpec, tryValidateMapSpec, validateMapSpec } from "../src/core/pregen/validate";
@@ -5251,6 +5251,60 @@ const buildShpFixture = (): Uint8Array => {
     sketch: { dataUrl: "data:image/png;base64,AAA", width: 512, height: 512 },
   });
   assert(noLabels?.sketch?.labels === undefined, "ит.30: отсутствие меток — миграция без поля");
+}
+
+/* ---------- Фикс F8: оценка памяти генерации + статистика на typed arrays ---------- */
+
+// 81.1 Оценка памяти: дефолтная сетка проходит, гигантская — за бюджетом
+{
+  const def = defaultMapSpec();
+  const small = estimatePipelineMemoryMb({ ...def, output: { ...def.output, internalGridMax: 256 } });
+  assert(small > 0 && small < PIPELINE_MEMORY_BUDGET_MB, "F8: малая сетка в бюджете");
+  const huge = estimatePipelineMemoryMb({ ...def, output: { ...def.output, internalGridMax: 4096 } });
+  assert(huge > PIPELINE_MEMORY_BUDGET_MB, "F8: сетка 4096 за бюджетом");
+  assert(huge > small, "F8: оценка растёт с площадью сетки");
+}
+// 81.2 Пайплайн с гигантской сеткой — failed с понятным сообщением, без падения
+{
+  const spec = defaultMapSpec();
+  spec.output.internalGridMax = 4096;
+  let job = createJob("pg-oom-1", spec, "seed-oom", "2026-12-28T00:00:00.000Z");
+  const res = await runPipeline(job, {
+    onUpdate: (j) => { job = j; },
+    shouldAbort: () => false,
+    sleep: () => Promise.resolve(),
+    now: () => "2026-12-28T00:00:01.000Z",
+    encodePng: (rgba, w, h) => `data:image/png;fake,${w}x${h}:${rgba.length}`,
+  });
+  assert(res.version.progress.status === "failed", "F8: сетка за бюджетом — задание failed");
+  assert(
+    typeof res.version.error === "string" && res.version.error.includes("Недостаточно памяти") && res.version.error.includes("Внутренняя сетка"),
+    "F8: сообщение понятное и с советом",
+  );
+}
+// 81.3 Статистика terrain после рефакторинга на Float32Array согласована
+{
+  const spec = demSpec(64);
+  const r = generateDem(spec, "seed-f8-stats");
+  assertDemFinite(r.dem);
+  const s = r.stats;
+  assert(s.waterShare >= 0 && s.waterShare <= 1, "F8: waterShare в [0, 1]");
+  if (s.landMin !== null && s.landP50 !== null && s.landP95 !== null && s.landMax !== null) {
+    assert(s.landMin <= s.landP50 && s.landP50 <= s.landP95 && s.landP95 <= s.landMax, "F8: квантили суши упорядочены");
+  } else {
+    assert(s.waterShare === 1, "F8: нет суши — вся карта вода");
+  }
+  // Пул квантиля со схемой (вторая ветка рефакторинга) — тоже согласован.
+  const masks = testSketchMasks(spec);
+  const r2 = generateDem(spec, "seed-f8-stats", masks);
+  assertDemFinite(r2.dem);
+  assert(r2.stats.waterShare >= 0 && r2.stats.waterShare <= 1, "F8: пул со схемой — waterShare в [0, 1]");
+  const a = generateDem(spec, "seed-f8-det", masks);
+  const b = generateDem(spec, "seed-f8-det", masks);
+  assert(
+    a.stats.landP50 === b.stats.landP50 && a.stats.waterShare === b.stats.waterShare,
+    "F8: статистика детерминирована",
+  );
 }
 
 console.log(`\nВсе ${passed} проверок пройдены`);

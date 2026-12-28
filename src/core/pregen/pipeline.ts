@@ -68,7 +68,7 @@ import {
   SKETCH_LABELS_ALGO_VERSION,
 } from "./sketchLabels";
 import type { HintGridMasks, PinnedSettlement } from "./sketchLabels";
-import type { GenerationVersion, PipelineStage, SketchLabel } from "./types";
+import type { GenerationVersion, MapSpec, PipelineStage, SketchLabel } from "./types";
 
 export interface PipelineHooks {
   /** Уведомление о каждом обновлении задания (прогресс/артефакты). */
@@ -205,6 +205,22 @@ export interface PipelineResult {
   version: GenerationVersion;
   /** Содержимое артефактов запуска (для записи в проект). */
   contents: Record<string, string>;
+}
+
+/**
+ * Фикс F8: оценка пиковой памяти пайплайна на ячейку сетки DEM,
+ * байт. Эвристика: поля terrain (raw/mountain/dem/smoothed/eff,
+ * Float32×5–6), маски (Uint8×3–5), слои renderer (RGBA×6–8 +
+ * Float32×2–3), служебные копии и GeoTIFF/base64-артефакты.
+ */
+export const PIPELINE_MEMORY_BYTES_PER_CELL = 200;
+/** Фикс F8: бюджет пиковой памяти пайплайна, МБ (лимит вкладки WebView2). */
+export const PIPELINE_MEMORY_BUDGET_MB = 1500;
+
+/** Оценка пиковой памяти пайплайна в МБ по спецификации. */
+export function estimatePipelineMemoryMb(spec: MapSpec): number {
+  const { width, height } = demGridSize(spec);
+  return (width * height * PIPELINE_MEMORY_BYTES_PER_CELL) / (1024 * 1024);
 }
 
 /**
@@ -783,6 +799,17 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
     await hooks.sleep(0);
     abortIfNeeded();
     validateMapSpec(current.spec);
+
+    // Фикс F8: честная оценка памяти ДО выделения гигантских массивов —
+    // вместо падения вкладки с «Out of memory».
+    const memoryMb = estimatePipelineMemoryMb(current.spec);
+    if (memoryMb > PIPELINE_MEMORY_BUDGET_MB) {
+      const { width, height } = demGridSize(current.spec);
+      throw new Error(
+        `Недостаточно памяти для генерации: сетка ${width}×${height} потребует ~${Math.round(memoryMb)} МБ, ` +
+          `бюджет — ${PIPELINE_MEMORY_BUDGET_MB} МБ. Уменьшите «Внутренняя сетка» (internalGridMax) в форме генерации.`,
+      );
+    }
 
     for (let i = 0; i < STAGES.length; i += 1) {
       const def = STAGES[i];
