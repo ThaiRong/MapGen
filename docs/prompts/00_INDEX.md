@@ -43,7 +43,7 @@ docs/PROJECT_BRIEF.md, PIPELINE.md и PROJECT_STATE.md.
 | fix-06_map_size_scale.md | Размер карты при генерации и масштаб от размера | выполнен |
 | fix-07_fog_partial_reveal.md | Частичное раскрытие примитивов туманом (обрезка геометрии маской) | выполнен |
 | fix-08_generation_memory.md | Out of memory при генерации: оценка памяти до старта, статистика terrain на Float32Array | выполнен |
-| fix-09_reference_download_timeout.md | Скачивание референсов: раздельные таймауты connect/read вместо общего | выполнен |
+| fix-09_reference_download_timeout.md | Скачивание референсов: TLS-фича ureq (tls вместо rustls), раздельные таймауты connect/read | выполнен |
 | fix-10_slider_layout.md | Ползунки прегенерации: фиксированный формат значений и стабильная вёрстка | выполнен |
 
 ## Итерации
