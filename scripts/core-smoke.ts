@@ -177,13 +177,23 @@ import {
 } from "../src/core/pregen/renderer";
 import {
   buildSketchMasks,
+  classifyPixel,
   classifyRgba,
   resizeMaskNearest,
   SKETCH_CLASS,
   SKETCH_PALETTE,
   sketchClassesToRgba,
   sketchWarnings,
+  UNCERTAIN_RGB,
 } from "../src/core/pregen/sketch";
+import {
+  brushStampOffsets,
+  linePoints,
+  plotEllipse,
+  plotLine,
+  plotRect,
+  stampBrush,
+} from "../src/core/pregen/sketchShapes";
 import {
   assignLabels,
   buildHintMasks,
@@ -5305,6 +5315,123 @@ const buildShpFixture = (): Uint8Array => {
     a.stats.landP50 === b.stats.landP50 && a.stats.waterShare === b.stats.waterShare,
     "F8: статистика детерминирована",
   );
+}
+
+// 82.1 brushStampOffsets: квадрат и круг (фикс F13)
+{
+  assert(brushStampOffsets(1, false).length === 1, "F13: штамп 1×1 — один пиксель");
+  assert(brushStampOffsets(2, false).length === 4, "F13: штамп 2×2 — четыре пикселя");
+  assert(brushStampOffsets(3, false).length === 9, "F13: квадрат 3×3 — девять пикселей");
+  assert(brushStampOffsets(3, true).length === 9, "F13: круг 3×3 — углы входят (r=1.5)");
+  assert(brushStampOffsets(5, true).length === 21, "F13: круг 5×5 — без четырёх углов");
+  const offs = brushStampOffsets(5, true);
+  for (const { dx, dy } of offs) {
+    assert(
+      offs.some((o) => o.dx === -dx && o.dy === -dy),
+      "F13: круглый штамп симметричен",
+    );
+  }
+}
+// 82.2 stampBrush: клэмп у края, запись цвета, ластик обнуляет альфу
+{
+  const w = 8;
+  const h = 8;
+  const data = new Uint8ClampedArray(w * h * 4); // всё прозрачное
+  const red: [number, number, number, number] = [255, 0, 0, 255];
+  stampBrush(data, w, h, 0, 0, 3, false, red);
+  const alphaAt = (x: number, y: number): number => data[(y * w + x) * 4 + 3];
+  assert(alphaAt(0, 0) === 255 && alphaAt(1, 1) === 255, "F13: штамп у края — видимые пиксели закрашены");
+  assert(alphaAt(2, 2) === 0, "F13: штамп у края — дальний угол пуст");
+  assert(alphaAt(0, 1) === 255 && alphaAt(1, 0) === 255, "F13: штамп у края — соседи закрашены");
+  stampBrush(data, w, h, 0, 0, 1, false, [0, 0, 0, 0]);
+  assert(alphaAt(0, 0) === 0, "F13: ластик обнуляет альфу");
+}
+// 82.3 linePoints: концы включены, шаг ≤ 1, горизонталь/диагональ/вырождение
+{
+  const horiz = linePoints(0, 0, 3, 0);
+  assert(horiz.length === 4 && horiz[3].x === 3 && horiz[3].y === 0, "F13: горизонталь 0..3 — четыре точки");
+  const diag = linePoints(0, 0, 3, 3);
+  assert(diag.length === 4 && diag[3].x === 3 && diag[3].y === 3, "F13: диагональ — четыре точки до конца");
+  const steep = linePoints(0, 0, 1, 5);
+  assert(
+    steep[0].x === 0 && steep[0].y === 0 && steep[steep.length - 1].x === 1 && steep[steep.length - 1].y === 5,
+    "F13: концы линии включены",
+  );
+  for (let i = 1; i < steep.length; i += 1) {
+    assert(
+      Math.abs(steep[i].x - steep[i - 1].x) <= 1 && Math.abs(steep[i].y - steep[i - 1].y) <= 1,
+      "F13: шаг линии ≤ 1 по осям",
+    );
+  }
+  const rev = linePoints(3, 3, 0, 0);
+  assert(rev.length === 4 && rev[0].x === 3 && rev[3].x === 0, "F13: обратное направление линии");
+  const single = linePoints(2, 2, 2, 2);
+  assert(single.length === 1, "F13: вырожденная линия — одна точка");
+}
+// 82.4 plotRect: любой порядок углов, клэмп к растру
+{
+  const w = 8;
+  const h = 8;
+  const green: [number, number, number, number] = [0, 255, 0, 255];
+  const data = new Uint8ClampedArray(w * h * 4);
+  plotRect(data, w, h, 5, 6, 2, 3, green); // обратный порядок углов
+  let count = 0;
+  for (let i = 0; i < w * h; i += 1) if (data[i * 4 + 3] === 255) count += 1;
+  assert(count === 16, "F13: прямоугольник 2..5 × 3..6 — 16 пикселей при любом порядке углов");
+  const data2 = new Uint8ClampedArray(w * h * 4);
+  plotRect(data2, w, h, -3, -3, 2, 2, green);
+  let count2 = 0;
+  for (let i = 0; i < w * h; i += 1) if (data2[i * 4 + 3] === 255) count2 += 1;
+  assert(count2 === 9, "F13: прямоугольник с выходом за край — клэмп (3×3)");
+}
+// 82.5 plotEllipse: центр закрашен, углы bbox пусты, вырождение — линия/точка
+{
+  const w = 16;
+  const h = 16;
+  const blue: [number, number, number, number] = [0, 0, 255, 255];
+  const data = new Uint8ClampedArray(w * h * 4);
+  plotEllipse(data, w, h, 2, 4, 12, 10, blue); // центр (7,7), rx=5, ry=3
+  const at = (x: number, y: number): number => data[(y * w + x) * 4 + 3];
+  assert(at(7, 7) === 255, "F13: эллипс — центр закрашен");
+  assert(at(2, 4) === 0 && at(12, 10) === 0, "F13: эллипс — углы bbox пусты");
+  assert(at(7, 4) === 255 && at(7, 10) === 255, "F13: эллипс — верх и низ по оси закрашены");
+  const data2 = new Uint8ClampedArray(w * h * 4);
+  plotEllipse(data2, w, h, 5, 2, 5, 9, blue);
+  const at2 = (x: number, y: number): number => data2[(y * w + x) * 4 + 3];
+  assert(at2(5, 2) === 255 && at2(5, 9) === 255 && at2(6, 5) === 0, "F13: вырожденный эллипс — вертикальная линия");
+  const data3 = new Uint8ClampedArray(w * h * 4);
+  plotEllipse(data3, w, h, 3, 3, 3, 3, blue);
+  assert(data3[(3 * w + 3) * 4 + 3] === 255, "F13: вырожденный эллипс — точка");
+}
+// 82.6 classifyPixel: точные цвета, прозрачное → суша, magenta → uncertain, согласованность
+{
+  for (const p of SKETCH_PALETTE) {
+    assert(
+      classifyPixel(p.rgb[0], p.rgb[1], p.rgb[2], 255) === p.id,
+      `F13: точный цвет «${p.label}» — свой класс`,
+    );
+  }
+  assert(classifyPixel(10, 20, 30, 0) === SKETCH_CLASS.land, "F13: прозрачный пиксель — суша");
+  assert(
+    classifyPixel(UNCERTAIN_RGB[0], UNCERTAIN_RGB[1], UNCERTAIN_RGB[2], 255) === SKETCH_CLASS.uncertain,
+    "F13: magenta — uncertain",
+  );
+  const buf = new Uint8ClampedArray([
+    ...SKETCH_PALETTE[1].rgb, 255,
+    ...SKETCH_PALETTE[3].rgb, 255,
+    ...UNCERTAIN_RGB, 255,
+    0, 0, 0, 0,
+  ]);
+  const c = classifyRgba(buf, 4, 1);
+  assert(c.classIndex[0] === SKETCH_CLASS.water && c.classIndex[1] === SKETCH_CLASS.forest, "F13: classifyRgba согласован — вода, лес");
+  assert(c.classIndex[2] === SKETCH_CLASS.uncertain && c.classIndex[3] === SKETCH_CLASS.land, "F13: classifyRgba согласован — uncertain, суша");
+  assert(c.shares.land === 0.25 && c.shares.uncertain === 0.25, "F13: доли после рефакторинга согласованы");
+}
+// 82.7 HOTKEYS: раздел «Схема-набросок» валиден
+{
+  assert(validateHotkeys().length === 0, "F13: реестр горячих клавиш валиден");
+  const sketchKeys = HOTKEYS.filter((hk) => hk.context === "Схема-набросок");
+  assert(sketchKeys.length >= 9, "F13: раздел «Схема-набросок» наполнен");
 }
 
 console.log(`\nВсе ${passed} проверок пройдены`);

@@ -21,6 +21,7 @@ import { useAppStore } from "../state/store";
 import SketchEditor from "./SketchEditor";
 import ReferencesPanel from "./ReferencesPanel";
 import ConfirmDialog from "./ConfirmDialog";
+import ResizableModal from "./ResizableModal";
 
 /** Подпись размера поселения (градация 1..10). */
 function settlementSizeLabel(size: number): string {
@@ -591,13 +592,62 @@ function SettlementsSection({ spec, patch }: { spec: MapSpec; patch: (p: Partial
 }
 
 function SketchSection({ spec, patch }: { spec: MapSpec; patch: (p: Partial<MapSpec>) => void }) {
+  // Фикс F13: редактор живёт в отдельном окне (ResizableModal), в панели —
+  // только компактное превью и кнопка открытия. Один инстанс редактора —
+  // никаких гонок двух редакторов; при закрытии окна он сам сбрасывает
+  // отложенное сохранение.
+  const [sketchOpen, setSketchOpen] = useState(false);
+  const sketch = useAppStore((s) => s.project.pregen?.sketch);
   return (
     <Section title="Схема-набросок">
       <label className="field" style={{ display: "flex", gap: 6 }}>
         <input type="checkbox" checked={spec.sketch.enabled} onChange={(e) => patch({ sketch: { ...spec.sketch, enabled: e.target.checked, source: e.target.checked ? "drawn" : null } })} />
         Использовать грубую схему
       </label>
-      {spec.sketch.enabled && <SketchEditor spec={spec} patch={patch} />}
+      {spec.sketch.enabled && (
+        <div className="field">
+          {sketch?.dataUrl ? (
+            <img
+              src={sketch.dataUrl}
+              alt="Схема-набросок"
+              title="Открыть редактор схемы"
+              onClick={() => setSketchOpen(true)}
+              style={{
+                maxWidth: "100%",
+                maxHeight: 140,
+                cursor: "pointer",
+                display: "block",
+                border: "1px solid var(--border, #444)",
+                borderRadius: 3,
+                background: "repeating-conic-gradient(#3a3a3a 0 25%, #2c2c2c 0 50%) 0 0 / 16px 16px",
+              }}
+            />
+          ) : (
+            <div className="hint">Схема ещё не нарисована.</div>
+          )}
+          <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 4, flexWrap: "wrap" }}>
+            <button className="mini primary" onClick={() => setSketchOpen(true)}>
+              Редактировать схему…
+            </button>
+            {sketch?.dataUrl && (
+              <span className="hint">
+                растр {sketch.width}×{sketch.height}
+                {sketch.labels && sketch.labels.length > 0 ? ` · меток: ${sketch.labels.length}` : ""}
+              </span>
+            )}
+          </div>
+          {sketchOpen && (
+            <ResizableModal
+              storageKey="sketch-editor"
+              defaultSize={{ width: Math.round(window.innerWidth * 0.9), height: Math.round(window.innerHeight * 0.88) }}
+              minSize={{ width: 640, height: 440 }}
+              onClose={() => setSketchOpen(false)}
+            >
+              <SketchEditor spec={spec} patch={patch} onClose={() => setSketchOpen(false)} />
+            </ResizableModal>
+          )}
+        </div>
+      )}
     </Section>
   );
 }

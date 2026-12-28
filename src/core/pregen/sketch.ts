@@ -56,6 +56,36 @@ export interface SketchClassification {
 }
 
 /**
+ * Класс одного пикселя (фикс F13 — пипетка редактора схемы):
+ * ближайший цвет палитры по евклидову RGB; дальше tolerance —
+ * uncertain; прозрачный (альфа < 128) — суша. Та же логика, что
+ * в classifyRgba, — единый источник истины.
+ */
+export function classifyPixel(
+  r: number,
+  g: number,
+  b: number,
+  a: number,
+  tolerance: number = DEFAULT_COLOR_TOLERANCE,
+): number {
+  if (a < ALPHA_LAND_THRESHOLD) return SKETCH_CLASS.land;
+  const tol2 = tolerance * tolerance;
+  let best = -1;
+  let bestD2 = Infinity;
+  for (const c of SKETCH_PALETTE) {
+    const dr = r - c.rgb[0];
+    const dg = g - c.rgb[1];
+    const db = b - c.rgb[2];
+    const d2 = dr * dr + dg * dg + db * db;
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      best = c.id;
+    }
+  }
+  return bestD2 > tol2 ? SKETCH_CLASS.uncertain : best;
+}
+
+/**
  * Классифицирует RGBA-буфер (width*height*4) по ближайшему
  * семантическому цвету. Пиксель дальше tolerance — uncertain;
  * прозрачный (альфа < 128) — суша. Детерминировано.
@@ -70,39 +100,13 @@ export function classifyRgba(
   if (rgba.length !== n * 4) {
     throw new Error(`classifyRgba: ожидается ${n * 4} байт RGBA, получено ${rgba.length}`);
   }
-  const tol2 = tolerance * tolerance;
   const classIndex = new Uint8Array(n);
   const counts = [0, 0, 0, 0, 0, 0]; // land, water, mountain, forest, dry, uncertain
   for (let i = 0; i < n; i += 1) {
     const o = i * 4;
-    // Прозрачный фон — обычная суша (ТЗ §7.1).
-    if (rgba[o + 3] < ALPHA_LAND_THRESHOLD) {
-      classIndex[i] = SKETCH_CLASS.land;
-      counts[0] += 1;
-      continue;
-    }
-    const r = rgba[o];
-    const g = rgba[o + 1];
-    const b = rgba[o + 2];
-    let best = -1;
-    let bestD2 = Infinity;
-    for (const c of SKETCH_PALETTE) {
-      const dr = r - c.rgb[0];
-      const dg = g - c.rgb[1];
-      const db = b - c.rgb[2];
-      const d2 = dr * dr + dg * dg + db * db;
-      if (d2 < bestD2) {
-        bestD2 = d2;
-        best = c.id;
-      }
-    }
-    if (bestD2 > tol2) {
-      classIndex[i] = SKETCH_CLASS.uncertain;
-      counts[5] += 1;
-    } else {
-      classIndex[i] = best;
-      counts[best] += 1;
-    }
+    const cls = classifyPixel(rgba[o], rgba[o + 1], rgba[o + 2], rgba[o + 3], tolerance);
+    classIndex[i] = cls;
+    counts[cls === SKETCH_CLASS.uncertain ? 5 : cls] += 1;
   }
   const shares = {
     land: counts[0] / n,
