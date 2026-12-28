@@ -455,7 +455,7 @@ pub fn reference_import_folder(path: String) -> Result<ReferenceImportResult, St
 /// по явной кнопке пользователя (ТЗ §12). Проверки allowlist/https/
 /// credentials повторяются здесь — JS не доверяем (ТЗ §18, SSRF).
 #[tauri::command]
-pub fn reference_download(manifest_json: String) -> Result<String, String> {
+pub fn reference_download(app: AppHandle, manifest_json: String) -> Result<String, String> {
     let mut manifest: serde_json::Value =
         serde_json::from_str(&manifest_json).map_err(|e| format!("Манифест не является JSON: {e}"))?;
     let id = manifest.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -496,13 +496,39 @@ pub fn reference_download(manifest_json: String) -> Result<String, String> {
              попробуйте позже или добавьте пак папкой вручную"
         )
     })?;
+    // Фикс F11: прогресс скачивания — события в UI по мере чтения тела.
+    // totalBytes — из Content-Length (может отсутствовать → null).
+    let total_bytes: Option<u64> = response
+        .header("Content-Length")
+        .and_then(|v| v.parse::<u64>().ok());
+    let emit_progress = |downloaded: u64| {
+        let _ = app.emit(
+            "reference-download://progress",
+            serde_json::json!({ "id": id, "downloadedBytes": downloaded, "totalBytes": total_bytes }),
+        );
+    };
     let mut bytes: Vec<u8> = Vec::new();
     use std::io::Read;
-    response
-        .into_reader()
-        .take(MAX_DOWNLOAD_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("Ошибка чтения ответа: {e}"))?;
+    let mut reader = response.into_reader().take(MAX_DOWNLOAD_BYTES + 1);
+    let mut chunk = [0u8; 262144];
+    // Троттлинг событий: не чаще, чем на каждый ~1 МБ.
+    let mut last_emit: u64 = 0;
+    emit_progress(0);
+    loop {
+        let n = reader
+            .read(&mut chunk)
+            .map_err(|e| format!("Ошибка чтения ответа: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+        let downloaded = bytes.len() as u64;
+        if downloaded - last_emit >= 1024 * 1024 {
+            emit_progress(downloaded);
+            last_emit = downloaded;
+        }
+    }
+    emit_progress(bytes.len() as u64);
     if bytes.len() as u64 > MAX_DOWNLOAD_BYTES {
         return Err("Превышен лимит скачивания 500 МБ (ТЗ §12)".to_string());
     }

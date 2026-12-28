@@ -5,7 +5,7 @@ docs/DEVELOPMENT_PLAN.md.
 
 ## Статус на 2026-12-25
 
-Итерации 1–30 и фиксы F1–F10 ВЫПОЛНЕНЫ (см. git log). Повторно
+Итерации 1–30 и фиксы F1–F11 ВЫПОЛНЕНЫ (см. git log). Повторно
 запускать их промты не нужно. Направление MapForge по ТЗ завершено
 (с поселениями — итерация 25, с названиями — итерация 28); приёмка
 MVP — docs/ACCEPTANCE_MVP.md. Направление источников (ТЗ §12):
@@ -45,6 +45,7 @@ docs/PROJECT_BRIEF.md, PIPELINE.md и PROJECT_STATE.md.
 | fix-08_generation_memory.md | Out of memory при генерации: оценка памяти до старта, статистика terrain на Float32Array | выполнен |
 | fix-09_reference_download_timeout.md | Скачивание референсов: TLS-фича ureq (tls вместо rustls), раздельные таймауты connect/read | выполнен |
 | fix-10_slider_layout.md | Ползунки прегенерации: фиксированный формат значений и стабильная вёрстка | выполнен |
+| fix-11_download_progress.md | Прогресс скачивания референс-паков (события из Rust, прогресс-бар в UI) | выполнен |
 
 ## Итерации
 

@@ -6,12 +6,24 @@
  * и в Rust), удаление установленных. Интерфейс на русском.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
 import type { MapSpec } from "../core/pregen/types";
 import type { ReferencePackManifest, RegisteredPack } from "../core/pregen/sources";
 import { isDownloadUrlAllowed, mergePackRegistry, styleImageFiles, validatePackManifest } from "../core/pregen/sources";
 import { referenceDelete, referenceDownload, referenceImportFolder, referenceList } from "../storage/references";
+
+/** Полезная нагрузка события прогресса скачивания (фикс F11, Rust). */
+interface DownloadProgressPayload {
+  id: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+}
+
+function formatMb(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+}
 
 /** Стабильный id из имени файла ссылки (как в core: [a-z0-9-]). */
 function slugFromUrl(url: string): string {
@@ -42,9 +54,27 @@ export default function ReferencesPanel({ spec, patch }: { spec: MapSpec; patch:
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [urlDraft, setUrlDraft] = useState("");
+  // Фикс F11: прогресс скачивания (события reference-download://progress).
+  const [progress, setProgress] = useState<DownloadProgressPayload | null>(null);
+  const unlistenRef = useRef<(() => void) | null>(null);
 
   const enabledStyle = spec.references.stylePackIds;
   const enabledStructure = spec.references.structurePackIds;
+
+  useEffect(() => {
+    let cancelled = false;
+    void listen<DownloadProgressPayload>("reference-download://progress", (event) => {
+      if (!cancelled) setProgress(event.payload);
+    }).then((unlisten) => {
+      if (cancelled) unlisten();
+      else unlistenRef.current = unlisten;
+    });
+    return () => {
+      cancelled = true;
+      unlistenRef.current?.();
+      unlistenRef.current = null;
+    };
+  }, []);
 
   const refresh = async (): Promise<void> => {
     try {
@@ -88,6 +118,7 @@ export default function ReferencesPanel({ spec, patch }: { spec: MapSpec; patch:
   const run = async (action: () => Promise<string | null>): Promise<void> => {
     setBusy(true);
     setNotice(null);
+    setProgress(null); // фикс F11: прогресс живёт только на время операции
     try {
       const message = await action();
       setNotice(message);
@@ -96,6 +127,7 @@ export default function ReferencesPanel({ spec, patch }: { spec: MapSpec; patch:
       setError(e instanceof Error ? e.message : "Операция не удалась");
     } finally {
       setBusy(false);
+      setProgress(null);
     }
   };
 
@@ -174,6 +206,28 @@ export default function ReferencesPanel({ spec, patch }: { spec: MapSpec; patch:
     <>
       {error && <div className="hint" style={{ color: "var(--danger, #e06c75)" }}>{error}</div>}
       {notice && <div className="hint">{notice}</div>}
+      {progress && (
+        <div className="field">
+          <div className="hint">
+            Скачивание «{progress.id}»: {formatMb(progress.downloadedBytes)}
+            {progress.totalBytes
+              ? ` из ${formatMb(progress.totalBytes)} (${Math.min(100, Math.floor((progress.downloadedBytes / progress.totalBytes) * 100))}%)`
+              : "… (размер неизвестен)"}
+          </div>
+          <div style={{ height: 6, background: "var(--border, #444)", borderRadius: 3, overflow: "hidden" }}>
+            <div
+              style={{
+                height: "100%",
+                width: progress.totalBytes
+                  ? `${Math.min(100, (progress.downloadedBytes / progress.totalBytes) * 100)}%`
+                  : "35%",
+                background: "var(--accent, #61afef)",
+                transition: "width 0.3s",
+              }}
+            />
+          </div>
+        </div>
+      )}
       {packs === null && <div className="hint">Загрузка библиотеки…</div>}
       {packs?.map((pack) => {
         const m = pack.manifest;
