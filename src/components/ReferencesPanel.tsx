@@ -56,6 +56,10 @@ export default function ReferencesPanel({ spec, patch }: { spec: MapSpec; patch:
   const [urlDraft, setUrlDraft] = useState("");
   // Фикс F11: прогресс скачивания (события reference-download://progress).
   const [progress, setProgress] = useState<DownloadProgressPayload | null>(null);
+  // Фикс F12: между кликом «Скачать» и первым событием прогресса
+  // (connect/TLS/заголовки могут занять секунды) показываем индикатор
+  // подключения, чтобы загрузка не выглядела зависшей.
+  const [pendingDownload, setPendingDownload] = useState<string | null>(null);
   const unlistenRef = useRef<(() => void) | null>(null);
 
   const enabledStyle = spec.references.stylePackIds;
@@ -138,7 +142,12 @@ export default function ReferencesPanel({ spec, patch }: { spec: MapSpec; patch:
       return;
     }
     void run(async () => {
-      await referenceDownload(JSON.stringify(pack));
+      setPendingDownload(pack.id);
+      try {
+        await referenceDownload(JSON.stringify(pack));
+      } finally {
+        setPendingDownload(null);
+      }
       return `Пак «${pack.name}» скачан и установлен`;
     });
   };
@@ -175,7 +184,12 @@ export default function ReferencesPanel({ spec, patch }: { spec: MapSpec; patch:
         source: { type: "download", url },
         sizeHintBytes: null,
       };
-      await referenceDownload(JSON.stringify(manifest));
+      setPendingDownload(manifest.id);
+      try {
+        await referenceDownload(JSON.stringify(manifest));
+      } finally {
+        setPendingDownload(null);
+      }
       return `Пак «${manifest.id}» скачан; укажите лицензию в манифесте пака`;
     });
     setUrlDraft("");
@@ -206,21 +220,25 @@ export default function ReferencesPanel({ spec, patch }: { spec: MapSpec; patch:
     <>
       {error && <div className="hint" style={{ color: "var(--danger, #e06c75)" }}>{error}</div>}
       {notice && <div className="hint">{notice}</div>}
-      {progress && (
+      {(progress !== null || pendingDownload !== null) && (
         <div className="field">
           <div className="hint">
-            Скачивание «{progress.id}»: {formatMb(progress.downloadedBytes)}
-            {progress.totalBytes
-              ? ` из ${formatMb(progress.totalBytes)} (${Math.min(100, Math.floor((progress.downloadedBytes / progress.totalBytes) * 100))}%)`
-              : "… (размер неизвестен)"}
+            {progress === null
+              ? `Подключение к серверу («${pendingDownload}»)…`
+              : `Скачивание «${progress.id}»: ${formatMb(progress.downloadedBytes)}${
+                  progress.totalBytes
+                    ? ` из ${formatMb(progress.totalBytes)} (${Math.min(100, Math.floor((progress.downloadedBytes / progress.totalBytes) * 100))}%)`
+                    : "… (размер неизвестен)"
+                }`}
           </div>
           <div style={{ height: 6, background: "var(--border, #444)", borderRadius: 3, overflow: "hidden" }}>
             <div
               style={{
                 height: "100%",
-                width: progress.totalBytes
-                  ? `${Math.min(100, (progress.downloadedBytes / progress.totalBytes) * 100)}%`
-                  : "35%",
+                width:
+                  progress !== null && progress.totalBytes
+                    ? `${Math.min(100, (progress.downloadedBytes / progress.totalBytes) * 100)}%`
+                    : "35%",
                 background: "var(--accent, #61afef)",
                 transition: "width 0.3s",
               }}

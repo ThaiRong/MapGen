@@ -496,7 +496,7 @@ pub fn reference_download(app: AppHandle, manifest_json: String) -> Result<Strin
              попробуйте позже или добавьте пак папкой вручную"
         )
     })?;
-    // Фикс F11: прогресс скачивания — события в UI по мере чтения тела.
+    // Фикс F11/F12: прогресс скачивания — события в UI по мере чтения тела.
     // totalBytes — из Content-Length (может отсутствовать → null).
     let total_bytes: Option<u64> = response
         .header("Content-Length")
@@ -507,50 +507,61 @@ pub fn reference_download(app: AppHandle, manifest_json: String) -> Result<Strin
             serde_json::json!({ "id": id, "downloadedBytes": downloaded, "totalBytes": total_bytes }),
         );
     };
-    let mut bytes: Vec<u8> = Vec::new();
-    use std::io::Read;
-    let mut reader = response.into_reader().take(MAX_DOWNLOAD_BYTES + 1);
-    let mut chunk = [0u8; 262144];
-    // Троттлинг событий: не чаще, чем на каждый ~1 МБ.
-    let mut last_emit: u64 = 0;
-    emit_progress(0);
-    loop {
-        let n = reader
-            .read(&mut chunk)
-            .map_err(|e| format!("Ошибка чтения ответа: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        bytes.extend_from_slice(&chunk[..n]);
-        let downloaded = bytes.len() as u64;
-        if downloaded - last_emit >= 1024 * 1024 {
-            emit_progress(downloaded);
-            last_emit = downloaded;
-        }
-    }
-    emit_progress(bytes.len() as u64);
-    if bytes.len() as u64 > MAX_DOWNLOAD_BYTES {
-        return Err("Превышен лимит скачивания 500 МБ (ТЗ §12)".to_string());
-    }
+    // Фикс F12: потоковая запись на диск вместо буфера в памяти.
+    // Раньше весь пак (до 500 МБ по лимиту) копился в Vec<u8> — лишний
+    // пик RAM, а снаружи было не видно, идёт ли загрузка. Теперь чанки
+    // сразу пишутся в .download-{id}/payload.part: файл растёт на глазах,
+    // память не тратится. Прогресс эмитим каждые ~256 КБ, чтобы бар
+    // «ожил» даже на медленном канале (~0,5 МБ/с).
     let dir = references_dir()?;
     let tmp = dir.join(format!(".download-{id}"));
     if tmp.exists() {
         fs::remove_dir_all(&tmp).map_err(|e| format!("Не удалось очистить временную папку: {e}"))?;
     }
     fs::create_dir_all(&tmp).map_err(|e| format!("Не удалось создать временную папку: {e}"))?;
-    let file_name = parsed
-        .path_segments()
-        .and_then(|segments| segments.filter(|s| !s.is_empty()).next_back())
-        .unwrap_or("pack.bin")
-        .to_string();
-    let mut files: Vec<String> = Vec::new();
-    if file_name.to_ascii_lowercase().ends_with(".zip") {
-        extract_zip(&bytes, &tmp, &mut files)?;
-    } else {
-        safe_file_name(&file_name)?;
-        fs::write(tmp.join(&file_name), &bytes).map_err(|e| format!("Не удалось записать файл: {e}"))?;
-        files.push(file_name);
-    }
+    let download_result = (|| -> Result<Vec<String>, String> {
+        let part_path = tmp.join("payload.part");
+        use std::io::Read;
+        let mut reader = response.into_reader().take(MAX_DOWNLOAD_BYTES + 1);
+        let mut last_emit: u64 = 0;
+        emit_progress(0);
+        let downloaded = stream_response_to_file(&mut reader, &part_path, &mut |n| {
+            if n - last_emit >= 256 * 1024 {
+                emit_progress(n);
+                last_emit = n;
+            }
+        })?;
+        emit_progress(downloaded);
+        if downloaded > MAX_DOWNLOAD_BYTES {
+            return Err("Превышен лимит скачивания 500 МБ (ТЗ §12)".to_string());
+        }
+        let file_name = parsed
+            .path_segments()
+            .and_then(|segments| segments.filter(|s| !s.is_empty()).next_back())
+            .unwrap_or("pack.bin")
+            .to_string();
+        let mut files: Vec<String> = Vec::new();
+        if file_name.to_ascii_lowercase().ends_with(".zip") {
+            let part = fs::File::open(&part_path)
+                .map_err(|e| format!("Не удалось открыть скачанный архив: {e}"))?;
+            extract_zip(part, &tmp, &mut files)?;
+            fs::remove_file(&part_path).map_err(|e| format!("Не удалось удалить временный файл: {e}"))?;
+        } else {
+            safe_file_name(&file_name)?;
+            fs::rename(&part_path, tmp.join(&file_name))
+                .map_err(|e| format!("Не удалось записать файл: {e}"))?;
+            files.push(file_name);
+        }
+        Ok(files)
+    })();
+    let files = match download_result {
+        Ok(files) => files,
+        Err(e) => {
+            // Фикс F12: не оставляем брошенные .download-* после ошибки.
+            let _ = fs::remove_dir_all(&tmp);
+            return Err(e);
+        }
+    };
     manifest["files"] = serde_json::json!(files);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -569,9 +580,36 @@ pub fn reference_download(app: AppHandle, manifest_json: String) -> Result<Strin
 
 /// Распаковка zip с защитой от zip-slip (enclosed_name отсекает «..»
 /// и абсолютные пути). Плоские и вложенные файлы сохраняют структуру.
-fn extract_zip(bytes: &[u8], dst: &Path, files: &mut Vec<String>) -> Result<(), String> {
-    let cursor = std::io::Cursor::new(bytes);
-    let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("Архив не читается: {e}"))?;
+/// Фикс F12: потоковая запись тела ответа в файл чанками по 256 КБ.
+/// on_progress вызывается после каждого записанного чанка с суммарным
+/// числом байт. Возвращает итоговый размер.
+fn stream_response_to_file(
+    reader: &mut impl std::io::Read,
+    part_path: &Path,
+    on_progress: &mut dyn FnMut(u64),
+) -> Result<u64, String> {
+    use std::io::Write;
+    let mut part = fs::File::create(part_path)
+        .map_err(|e| format!("Не удалось создать временный файл: {e}"))?;
+    let mut chunk = [0u8; 262144];
+    let mut downloaded: u64 = 0;
+    loop {
+        let n = reader
+            .read(&mut chunk)
+            .map_err(|e| format!("Ошибка чтения ответа: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        part.write_all(&chunk[..n])
+            .map_err(|e| format!("Не удалось записать временный файл: {e}"))?;
+        downloaded += n as u64;
+        on_progress(downloaded);
+    }
+    Ok(downloaded)
+}
+
+fn extract_zip<R: std::io::Read + std::io::Seek>(reader: R, dst: &Path, files: &mut Vec<String>) -> Result<(), String> {
+    let mut archive = zip::ZipArchive::new(reader).map_err(|e| format!("Архив не читается: {e}"))?;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| format!("Запись архива повреждена: {e}"))?;
         let Some(rel) = entry.enclosed_name() else {
@@ -663,4 +701,46 @@ pub fn reference_read_file(pack_id: String, file_name: String) -> Result<Referen
         return Err("Файл больше 50 МБ".to_string());
     }
     Ok(ReferenceFilePayload { base64: encode_base64(&bytes) })
+}
+
+
+// Фикс F12: сетевой тест потокового скачивания. Помечен #[ignore] —
+// запускается вручную: cargo test -- --ignored. Ходит в реальную сеть
+// (малый пак Natural Earth, ~3 МБ) и доказывает, что скачивание
+// через тот же ureq-агент идёт, файл пишется на диск, прогресс
+// монотонно растёт.
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "сетевой тест: реальное скачивание малого пака Natural Earth"]
+    fn streams_small_pack_to_disk() {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(DOWNLOAD_CONNECT_TIMEOUT_SECS))
+            .timeout_read(std::time::Duration::from_secs(DOWNLOAD_READ_TIMEOUT_SECS))
+            .build();
+        let response = agent
+            .get("https://naturalearth.s3.amazonaws.com/10m_physical/ne_10m_coastline.zip")
+            .call()
+            .expect("скачивание не удалось");
+        let dir = std::env::temp_dir().join("mapgen-download-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("временная папка не создана");
+        let part_path = dir.join("payload.part");
+        let mut progress_calls: Vec<u64> = vec![0];
+        let mut reader = response.into_reader();
+        let downloaded = stream_response_to_file(&mut reader, &part_path, &mut |n| {
+            progress_calls.push(n);
+        })
+        .expect("потоковая запись не удалась");
+        assert!(downloaded > 1_000_000, "пак подозрительно мал: {downloaded}");
+        let size = fs::metadata(&part_path).expect("payload.part отсутствует").len();
+        assert_eq!(size, downloaded, "размер на диске не совпал с прогрессом");
+        for w in progress_calls.windows(2) {
+            assert!(w[1] > w[0], "прогресс не монотонен: {progress_calls:?}");
+        }
+        println!("скачано {downloaded} байт, вызовов прогресса: {}", progress_calls.len());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
