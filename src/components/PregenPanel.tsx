@@ -11,6 +11,7 @@
 
 import { useState } from "react";
 import { aspectMismatch, defaultMapSpec } from "../core/pregen/validate";
+import { pregenPhysicalSize, pregenWorldExtent } from "../core/pregen/mapPlacement";
 import { createCustomBiome, defaultBiomes } from "../core/pregen/biomesData";
 import { isTerminalStatus } from "../core/pregen/persist";
 import type { ArtifactMeta, GenerationVersion, MapSpec } from "../core/pregen/types";
@@ -65,10 +66,11 @@ export default function PregenPanel() {
   const [pendingUnderlay, setPendingUnderlay] = useState<{ run: () => void } | null>(null);
 
   /**
-   * Итерация 29: установка растра версии подложкой активной карты.
-   * Геометрия прежней подложки сохраняется. Если подложка уже
-   * непустая — сначала подтверждение (замена попадает в историю,
-   * undo возвращает прежнюю).
+   * Установка растра версии подложкой активной карты.
+   * Фикс F16: охват подложки = территория генерации (1 усл. ед. = 1 км),
+   * физический размер и масштаб карты выставляются из спеки одной записью
+   * истории; вид вписывается в карту. Если подложка уже непустая — сначала
+   * подтверждение (замена попадает в историю, undo возвращает прежнюю).
    */
   const applyUnderlay = (v: GenerationVersion, artifactName: string, label: string, width: number, height: number): void => {
     const s = useAppStore.getState();
@@ -80,10 +82,9 @@ export default function PregenPanel() {
     if (!art || !dataUrl || !dataUrl.startsWith("data:image")) return;
     const naturalWidth = Math.max(1, width);
     const naturalHeight = Math.max(1, height);
-    const worldWidth = map.underlay?.worldWidth ?? 1600;
-    const worldHeight = worldWidth * (naturalHeight / naturalWidth);
+    const extent = pregenWorldExtent(v.spec);
     const ts = new Date().toISOString();
-    s.setUnderlay(mapId, {
+    s.setGeneratedUnderlay(mapId, {
       dataUrl,
       name: `${label} «${v.spec.name}» (${v.seed})`,
       naturalWidth,
@@ -91,13 +92,13 @@ export default function PregenPanel() {
       opacity: map.underlay?.opacity ?? 0.7,
       visible: true,
       playerVisible: false,
-      x: map.underlay?.x ?? -worldWidth / 2,
-      y: map.underlay?.y ?? -worldHeight / 2,
-      worldWidth,
-      worldHeight,
+      x: extent.x,
+      y: extent.y,
+      worldWidth: extent.width,
+      worldHeight: extent.height,
       createdAt: map.underlay?.createdAt ?? ts,
       updatedAt: ts,
-    });
+    }, pregenPhysicalSize(v.spec));
   };
 
   const requestUnderlay = (run: () => void): void => {

@@ -148,6 +148,8 @@ import {
   STRUCTURE_ALGO_VERSION,
 } from "../src/core/pregen/structure";
 import type { CoastlineProfile } from "../src/core/pregen/structure";
+import { pregenPhysicalSize, pregenWorldExtent } from "../src/core/pregen/mapPlacement";
+import { fitZoomFor, mapWorldExtent, minZoomFor } from "../src/core/mapExtent";
 import { readGeotiffFloat32, writeGeotiffFloat32 } from "../src/core/pregen/geotiff";
 import {
   placeSettlements,
@@ -4664,8 +4666,8 @@ const buildShpFixture = (): Uint8Array => {
   const buf = new ArrayBuffer(total);
   const v = new DataView(buf);
   v.setInt32(0, 9994, false);
-  v.setInt32(24, 1000, true);
-  v.setInt32(28, total / 2, true);
+  v.setInt32(24, total / 2, false); // длина файла в 16-бит словах, big-endian (спека)
+  v.setInt32(28, 1000, true); // версия, little-endian (спека)
   v.setInt32(32, 3, true);
   let o = 100;
   v.setInt32(o, 1, false);
@@ -4716,8 +4718,8 @@ const buildShpFixture = (): Uint8Array => {
   const buf = new ArrayBuffer(total);
   const v = new DataView(buf);
   v.setInt32(0, 9994, false);
-  v.setInt32(24, 1000, true);
-  v.setInt32(28, total / 2, true);
+  v.setInt32(24, total / 2, false);
+  v.setInt32(28, 1000, true);
   v.setInt32(32, 1, true);
   let o = 100;
   v.setInt32(o, 1, false);
@@ -4730,6 +4732,79 @@ const buildShpFixture = (): Uint8Array => {
   const parsed = parseShpPolylines(new Uint8Array(buf));
   assert(parsed.polylines.length === 0, "ит.27: Point-запись пропущена");
   assert(parsed.warnings.length > 0, "ит.27: Point-запись — предупреждение");
+}
+// 77.3a Фикс F16: заголовок строго по спеке — версия@28 LE, длина@24 BE
+{
+  const fx = buildShpFixture();
+  const v = new DataView(fx.buffer, fx.byteOffset, fx.byteLength);
+  assert(v.getInt32(28, true) === 1000, "F16: версия читается со смещения 28 (LE)");
+  assert(v.getInt32(24, false) * 2 === fx.length, "F16: длина файла читается со смещения 24 (BE)");
+  // Хвост длиннее длины из заголовка — не ошибка (реальный файл Natural Earth).
+  const padded = new Uint8Array(fx.length + 128);
+  padded.set(fx);
+  const parsed = parseShpPolylines(padded);
+  assert(parsed.polylines.length === 2, "F16: лишние байты хвоста игнорируются");
+  // Неверная версия отклоняется.
+  const bad = new Uint8Array(fx);
+  new DataView(bad.buffer).setInt32(28, 999, true);
+  let thrown = false;
+  try {
+    parseShpPolylines(bad);
+  } catch (error) {
+    thrown = error instanceof SourcesError;
+  }
+  assert(thrown, "F16: неверная версия — SourcesError");
+}
+// 77.3b Фикс F16: размещение прегенерации — охват из территории спеки
+{
+  const spec = defaultMapSpec();
+  spec.territory = { widthKm: 120, heightKm: 80 };
+  const ext = pregenWorldExtent(spec);
+  assert(ext.width === 120 && ext.height === 80, "F16: охват = территория (1 усл. ед. = 1 км)");
+  assert(ext.x === -60 && ext.y === -40, "F16: охват отцентрован в начале координат");
+  const ps = pregenPhysicalSize(spec);
+  assert(
+    ps.width === 120 && ps.height === 80 && ps.worldWidth === 120 && ps.worldHeight === 80 && ps.unitLabel === "км",
+    "F16: physicalSize из спеки",
+  );
+  const tiny = pregenWorldExtent({ ...spec, territory: { widthKm: 0.5, heightKm: 0.25 } });
+  assert(tiny.width === 10 && tiny.height === 5, "F16: кламп минимального охвата");
+  const huge = pregenWorldExtent({ ...spec, territory: { widthKm: 500000, heightKm: 250000 } });
+  assert(huge.width === 100000 && huge.height === 50000, "F16: кламп максимального охвата");
+}
+// 77.3c Фикс F16: охват карты и зумы вписывания
+{
+  let pmx = createProject("Охват");
+  assert(mapWorldExtent(pmx.maps[pmx.rootMapId]) === null, "F16: пустая карта — охвата нет");
+  pmx = setMapUnderlay(pmx, pmx.rootMapId, {
+    dataUrl: "data:image/png;base64,x",
+    name: "u",
+    naturalWidth: 1200,
+    naturalHeight: 800,
+    opacity: 0.7,
+    visible: true,
+    playerVisible: false,
+    x: -60,
+    y: -40,
+    worldWidth: 120,
+    worldHeight: 80,
+    createdAt: "2026-12-29T00:00:00.000Z",
+    updatedAt: "2026-12-29T00:00:00.000Z",
+  });
+  const ext = mapWorldExtent(pmx.maps[pmx.rootMapId])!;
+  assert(ext.x === -60 && ext.width === 120 && ext.height === 80, "F16: охват — прямоугольник подложки");
+  const fit = fitZoomFor(1200, 900, ext);
+  assert(Math.abs(fit - Math.min(1200 / (120 * 1.1), 900 / (80 * 1.1))) < 1e-9, "F16: fitZoom с отступом 1.1");
+  const minZ = minZoomFor(1200, 900, ext, 0.05, 20);
+  assert(Math.abs(minZ - fit) < 1e-9, "F16: минимальный зум = вся карта");
+  assert(minZoomFor(1200, 900, null, 0.05, 20) === 0.05, "F16: без охвата — прежний минимум");
+  const psMap = {
+    ...pmx.maps[pmx.rootMapId],
+    underlay: undefined,
+    physicalSize: { width: 120, height: 80, worldWidth: 120, worldHeight: 80, unitLabel: "км" },
+  };
+  const ext2 = mapWorldExtent(psMap)!;
+  assert(ext2.x === -60 && ext2.y === -40 && ext2.width === 120 && ext2.height === 80, "F16: охват из physicalSize");
 }
 // 77.4 Профиль: детерминизм; зигзаг изрезаннее прямой; вырожденный ввод → null
 {

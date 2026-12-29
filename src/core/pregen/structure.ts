@@ -100,9 +100,13 @@ export function parseShpPolylines(bytes: Uint8Array): ShpParseResult {
   if (bytes.length < 100) failShp("файл меньше главного заголовка (100 байт)");
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (view.getInt32(0, false) !== 9994) failShp("неверный код файла (ожидается 9994)");
-  if (view.getInt32(24, true) !== 1000) failShp("неверная версия файла (ожидается 1000)");
-  const fileWords = view.getInt32(28, true);
+  // Спецификация shapefile: длина файла (16-бит слова) — смещение 24,
+  // big-endian; версия — смещение 28, little-endian; тип геометрии —
+  // смещение 32, little-endian. (Фикс F16: раньше смещения 24/28 были
+  // перепутаны, валидные файлы Natural Earth отклонялись.)
+  const fileWords = view.getInt32(24, false);
   const fileBytes = fileWords * 2;
+  if (view.getInt32(28, true) !== 1000) failShp("неверная версия файла (ожидается 1000)");
   if (fileBytes > bytes.length) failShp("файл усечён (длина из заголовка больше фактической)");
   const mainType = view.getInt32(32, true);
   if (mainType !== 3 && mainType !== 5 && mainType !== 0) {

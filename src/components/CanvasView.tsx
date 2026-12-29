@@ -30,6 +30,7 @@ import { useAppStore } from "../state/store";
 import FogControls from "./FogControls";
 import BattleControls from "./BattleControls";
 import ContextBar from "./ContextBar";
+import { mapWorldExtent, minZoomFor } from "../core/mapExtent";
 
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 20;
@@ -1233,7 +1234,23 @@ export default function CanvasView() {
   // Смена карты: поднимаем сохранённый вид, при уходе — сохраняем текущий.
   useEffect(() => {
     const map = useAppStore.getState().project.maps[activeMapId];
-    viewRef.current = map?.view ? { ...map.view } : { ...DEFAULT_VIEW };
+    if (map?.view) {
+      viewRef.current = { ...map.view };
+    } else {
+      // Фикс F16: карта без сохранённого вида (например, свежая карта из
+      // версии прегенерации) открывается вписанной в свой охват.
+      const bbox = map ? contentBBox(map, { includeUnderlay: true }) ?? mapWorldExtent(map) : null;
+      if (bbox && bbox.width > 0 && bbox.height > 0) {
+        const { w, h } = size();
+        viewRef.current = {
+          centerX: bbox.x + bbox.width / 2,
+          centerY: bbox.y + bbox.height / 2,
+          zoom: Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.min(w / (bbox.width * 1.1), h / (bbox.height * 1.1)))),
+        };
+      } else {
+        viewRef.current = { ...DEFAULT_VIEW };
+      }
+    }
     draw();
     return () => {
       const state = useAppStore.getState();
@@ -1255,7 +1272,8 @@ export default function CanvasView() {
     if (cameraRequest.kind === "zoom100") {
       view.zoom = 1;
     } else if (map) {
-      const bbox = contentBBox(map);
+      // Фикс F16: fit учитывает подложку; пустая карта с охватом — по охвату.
+      const bbox = contentBBox(map, { includeUnderlay: true }) ?? mapWorldExtent(map);
       if (bbox) {
         const { w, h } = size();
         view.centerX = bbox.x + bbox.width / 2;
@@ -1287,8 +1305,13 @@ export default function CanvasView() {
       const before = screenToWorld(mx, my);
       const view = viewRef.current;
       const factor = Math.exp(-e.deltaY * 0.0012);
-      view.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, view.zoom * factor));
       const { w, h } = size();
+      // Фикс F16: у карты с известным охватом (подложка/размер) минимальный
+      // зум — «вся карта целиком»; дальше отдалиться нельзя.
+      const st = useAppStore.getState();
+      const extent = st.project.maps[st.activeMapId] ? mapWorldExtent(st.project.maps[st.activeMapId]) : null;
+      const minZ = minZoomFor(w, h, extent, MIN_ZOOM, MAX_ZOOM);
+      view.zoom = Math.min(MAX_ZOOM, Math.max(minZ, view.zoom * factor));
       view.centerX = before.x - (mx - w / 2) / view.zoom;
       view.centerY = before.y - (my - h / 2) / view.zoom;
       draw();

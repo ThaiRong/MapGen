@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { PLAYER_READY_EVENT, type PlayerFeedPayload } from "../core/playerFeed";
 import { projectForPlayer } from "../core/projection";
 import { createJob, nextVersionId, pushVersion, removeVersion, renameVersion, replaceVersion } from "../core/pregen/jobs";
+import { pregenPhysicalSize, pregenWorldExtent } from "../core/pregen/mapPlacement";
 import { runPipeline } from "../core/pregen/pipeline";
 import { defaultMapSpec, validateMapSpec } from "../core/pregen/validate";
 import { styleImageFiles, validatePackManifest } from "../core/pregen/sources";
@@ -84,7 +85,7 @@ import {
   type LegendTypePatch,
   type PrimitivePatch,
 } from "../core/project";
-import { mapUnitsPerWorld } from "../core/physicalSize";
+import { mapUnitsPerWorld, scaleFromPhysicalSize } from "../core/physicalSize";
 import {
   createHistory,
   jumpTo,
@@ -791,6 +792,9 @@ export interface AppState {
   underlayVersion: number;
   bumpUnderlayVersion: () => void;
   setUnderlay: (mapId: MapId, underlay: UnderlaySettings | undefined) => void;
+  /** Подложка результата прегенерации + размер/масштаб карты из спеки —
+   * одной записью истории, с автовписыванием вида (фикс F16). */
+  setGeneratedUnderlay: (mapId: MapId, underlay: UnderlaySettings, physicalSize: import("../core/types").PhysicalMapSize) => void;
   updateUnderlayProps: (mapId: MapId, patch: import("../core/project").UnderlayPatch) => void;
   /** Флаг «показывать подложку игрокам» (итерация 17.1). */
   setUnderlayPlayerVisibleById: (mapId: MapId, playerVisible: boolean) => void;
@@ -1405,6 +1409,28 @@ export const useAppStore = create<AppState>()((set, get) => {
         },
         underlay ? "Подложка задана. Видна только вам — игроку не передаётся" : "Подложка удалена, примитивы сохранены",
       );
+    },
+
+    setGeneratedUnderlay: (mapId, underlay, physicalSize) => {
+      const { project } = get();
+      const map = project.maps[mapId];
+      if (!map) return;
+      // Одна запись истории: подложка + физический размер + масштаб (F16).
+      let next = setMapUnderlay(project, mapId, underlay);
+      next = setMapPhysicalSize(next, mapId, physicalSize);
+      next = setMapScale(next, mapId, scaleFromPhysicalSize(physicalSize, map.grid));
+      apply(
+        next,
+        {
+          operationType: "underlay.changed",
+          description:
+            `Подложка «${underlay.name}» на карте «${map.name}»; ` +
+            `размер ${physicalSize.width}×${physicalSize.height} ${physicalSize.unitLabel ?? "ед."}`,
+          mapId,
+        },
+        "Карта генерации размещена на весь холст, масштаб — из параметров генерации",
+      );
+      get().requestCameraFit();
     },
 
     setUnderlayPlayerVisibleById: (mapId, playerVisible) => {
@@ -2396,8 +2422,10 @@ export const useAppStore = create<AppState>()((set, get) => {
       }
       const naturalWidth = Math.max(1, version.spec.output.widthPx);
       const naturalHeight = Math.max(1, version.spec.output.heightPx);
-      const worldWidth = 1600;
-      const worldHeight = worldWidth * (naturalHeight / naturalWidth);
+      // Фикс F16: охват карты = территория генерации (1 усл. ед. = 1 км),
+      // размер и масштаб дочерней карты — из спеки.
+      const extent = pregenWorldExtent(version.spec);
+      const physicalSize = pregenPhysicalSize(version.spec);
       const ts = new Date().toISOString();
       const name = version.spec.name.trim() || "Карта из версии";
       // Маркер в центре глобальной карты + дочерняя карта с итогом подложкой.
@@ -2412,13 +2440,15 @@ export const useAppStore = create<AppState>()((set, get) => {
         opacity: 0.7,
         visible: true,
         playerVisible: false,
-        x: -worldWidth / 2,
-        y: -worldHeight / 2,
-        worldWidth,
-        worldHeight,
+        x: extent.x,
+        y: extent.y,
+        worldWidth: extent.width,
+        worldHeight: extent.height,
         createdAt: ts,
         updatedAt: ts,
       });
+      next = setMapPhysicalSize(next, loc.mapId, physicalSize);
+      next = setMapScale(next, loc.mapId, scaleFromPhysicalSize(physicalSize, next.maps[loc.mapId]?.grid));
       apply(
         next,
         {
