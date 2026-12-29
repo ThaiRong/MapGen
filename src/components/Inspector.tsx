@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { countChildren, fitUnderlayRect, legendTypeById, underlayWorldSize } from "../core/project";
-import { contentBBox } from "../core/exportArea";
+import { contentBBox, underlayTargetRect } from "../core/exportArea";
 import {
   fmtPhysical,
   mapUnitsPerCell,
@@ -1244,6 +1244,17 @@ function UnderlaySection({ mapId }: { mapId: string }) {
       const dataUrl = String(reader.result);
       const img = new Image();
       img.onload = () => {
+        // Фикс F14: новая подложка сразу занимает весь холст — тот же
+        // целевой прямоугольник, что у кнопки «На всю карту» (фикс F5):
+        // покрытие с сохранением пропорций и центрированием.
+        const map = useAppStore.getState().project.maps[mapId];
+        if (!map) return;
+        const rect = underlayTargetRect(map, useAppStore.getState().generationViewport);
+        const placement = fitUnderlayRect(
+          { naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight },
+          rect,
+          true,
+        );
         setUnderlay(mapId, {
           dataUrl,
           name: file.name,
@@ -1251,9 +1262,7 @@ function UnderlaySection({ mapId }: { mapId: string }) {
           naturalHeight: img.naturalHeight,
           opacity: 0.5,
           visible: true,
-          x: -400,
-          y: -300,
-          worldWidth: 800,
+          ...placement,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         });
@@ -1433,19 +1442,8 @@ function UnderlaySection({ mapId }: { mapId: string }) {
               onClick={() => {
                 const map = useAppStore.getState().project.maps[mapId];
                 if (!map) return;
-                // bbox без самой подложки: растягиваем её по содержимому карты.
-                const bbox = contentBBox(map, { includeUnderlay: false });
-                const view = useAppStore.getState().generationViewport;
-                const rect =
-                  bbox ??
-                  (view && view.zoom > 0
-                    ? {
-                        x: view.centerX - view.w / 2 / view.zoom,
-                        y: view.centerY - view.h / 2 / view.zoom,
-                        width: view.w / view.zoom,
-                        height: view.h / view.zoom,
-                      }
-                    : { x: -600, y: -450, width: 1200, height: 900 });
+                // Фикс F14: единая логика целевого прямоугольника (ядро).
+                const rect = underlayTargetRect(map, useAppStore.getState().generationViewport);
                 updateUnderlayProps(mapId, fitUnderlayRect(underlay, rect, underlay.worldHeight === undefined));
               }}
             >

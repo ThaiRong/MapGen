@@ -48,6 +48,29 @@ export function contentBBox(map: MapNode, opts: { includeUnderlay?: boolean } = 
   return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
 }
 
+/**
+ * Целевой прямоугольник подложки (фикс F14): bbox содержимого карты
+ * БЕЗ самой подложки; на пустой карте — текущий вид холста; без вида —
+ * дефолт 1200×900 по центру начала координат. Единая логика для
+ * добавления подложки и кнопки «На всю карту» (фикс F5).
+ */
+export function underlayTargetRect(
+  map: MapNode,
+  view?: { centerX: number; centerY: number; w: number; h: number; zoom: number } | null,
+): Rect {
+  const bbox = contentBBox(map, { includeUnderlay: false });
+  if (bbox) return bbox;
+  if (view && view.zoom > 0) {
+    return {
+      x: view.centerX - view.w / 2 / view.zoom,
+      y: view.centerY - view.h / 2 / view.zoom,
+      width: view.w / view.zoom,
+      height: view.h / view.zoom,
+    };
+  }
+  return { x: -600, y: -450, width: 1200, height: 900 };
+}
+
 export interface ExportAreaInput {
   mode: "content" | "view";
   /** Текущий вид холста (нужен для mode "view"). */

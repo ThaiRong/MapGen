@@ -261,6 +261,7 @@ import {
   exportResolution,
   EXPORT_PADDING,
   MAX_EXPORT_SIDE_PX,
+  underlayTargetRect,
 } from "../src/core/exportArea";
 import { formatCoords, scaleBarValue } from "../src/core/scaleBar";
 import {
@@ -5432,6 +5433,39 @@ const buildShpFixture = (): Uint8Array => {
   assert(validateHotkeys().length === 0, "F13: реестр горячих клавиш валиден");
   const sketchKeys = HOTKEYS.filter((hk) => hk.context === "Схема-набросок");
   assert(sketchKeys.length >= 9, "F13: раздел «Схема-набросок» наполнен");
+}
+
+// 83.1 Пустая карта без вида → дефолт 1200×900 по центру (фикс F14)
+{
+  const pEmpty = createProject("F14 пустая");
+  const rect = underlayTargetRect(pEmpty.maps[pEmpty.rootMapId], null);
+  assert(rect.x === -600 && rect.y === -450 && rect.width === 1200 && rect.height === 900, "F14: дефолтный прямоугольник по центру");
+}
+// 83.2 Пустая карта с видом → прямоугольник вида с учётом zoom
+{
+  const pEmpty2 = createProject("F14 вид");
+  const rect = underlayTargetRect(pEmpty2.maps[pEmpty2.rootMapId], { centerX: 100, centerY: 50, w: 800, h: 600, zoom: 2 });
+  assert(rect.x === -100 && rect.y === -100 && rect.width === 400 && rect.height === 300, "F14: вид холста с учётом zoom");
+}
+// 83.3 Карта с содержимым → bbox содержимого, вид игнорируется
+{
+  let pFull = createProject("F14 содержимое");
+  const mapF = pFull.maps[pFull.rootMapId];
+  const typeF = pFull.legend.find((t) => t.shape === "point")!;
+  pFull = addPrimitive(pFull, pFull.rootMapId, createPointPrimitive(mapF, typeF.id, 100, 100));
+  pFull = addPrimitive(pFull, pFull.rootMapId, createPointPrimitive(pFull.maps[pFull.rootMapId], typeF.id, 300, 200));
+  const rect = underlayTargetRect(pFull.maps[pFull.rootMapId], { centerX: 0, centerY: 0, w: 10, h: 10, zoom: 1 });
+  assert(rect.x === 100 && rect.y === 100 && rect.width === 200 && rect.height === 100, "F14: bbox содержимого важнее вида");
+  // 83.4 Связка с fitUnderlayRect: покрытие bbox с пропорциями, центр совпадает
+  const fit = fitUnderlayRect({ naturalWidth: 160, naturalHeight: 90 }, rect, true);
+  const size = underlayWorldSize({ worldWidth: fit.worldWidth, naturalWidth: 160, naturalHeight: 90 });
+  assert(fit.x <= rect.x && fit.y <= rect.y, "F14: подложка накрывает левый верх bbox");
+  assert(fit.x + size.width >= rect.x + rect.width && fit.y + size.height >= rect.y + rect.height, "F14: подложка накрывает правый низ bbox");
+  assert(
+    Math.abs(fit.x + size.width / 2 - (rect.x + rect.width / 2)) < 1e-9 &&
+      Math.abs(fit.y + size.height / 2 - (rect.y + rect.height / 2)) < 1e-9,
+    "F14: центр подложки совпадает с центром bbox",
+  );
 }
 
 console.log(`\nВсе ${passed} проверок пройдены`);
