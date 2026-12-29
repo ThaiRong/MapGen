@@ -6,6 +6,6 @@ if errorlevel 1 (
 )
 rem Target вне папки проекта: корпоративный Kaspersky блокирует запуск
 rem свежесобранных exe внутри C:\Users\WinBug\MapGen (os error 32).
-set CARGO_TARGET_DIR=%LOCALAPPDATA%\Temp\mapgen-target
+set CARGO_TARGET_DIR=D:\mapgen-target
 "C:\Users\WinBug\.cargo\bin\cargo.exe" %*
 exit /b %errorlevel%

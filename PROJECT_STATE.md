@@ -1188,5 +1188,8 @@ Ollama-реализация (только 127.0.0.1/localhost, fetch инъец�
 - Ручная работа (origin='manual', locked=true) защищена во всех генерациях.
 - Окно игрока (итерация 8) получит только отфильтрованную проекцию, скрытые данные не передаются.
 - На машине разработчика корпоративный Kaspersky блокирует запуск свежесобранных exe
-  внутри папки проекта (os error 32). Обход: `CARGO_TARGET_DIR=%LOCALAPPDATA%\Temp\mapgen-target`
+  внутри папки проекта (os error 32). Обход: `CARGO_TARGET_DIR=D:\mapgen-target`
   (scripts/tauri-dev.bat, scripts/cargo-vs.bat).
+- Проект перенесён в `D:\MapGen`. Сборка exe — `CARGO_TARGET_DIR=D:\mapgen-target`,
+  exe — `D:\mapgen-target\release\mapgen.exe`. Библиотека референсов физически
+  в `D:\mapgen-data`; `C:\Users\WinBug\.mapgen` — junction на неё, код не менялся.

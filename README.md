@@ -47,7 +47,7 @@ npm run tauri dev
 - запускать dev-сборку с `CARGO_TARGET_DIR` вне папки проекта — готовые обёртки:
   `scripts\tauri-dev.bat` (dev-режим) и `scripts\cargo-vs.bat` (произвольные cargo-команды,
   например `scripts\cargo-vs.bat check --manifest-path src-tauri\Cargo.toml`);
-- либо добавить папку `src-tauri\target` (и `%LOCALAPPDATA%\Temp\mapgen-target`) в исключения антивируса.
+- либо добавить папку `src-tauri\target` (и `D:\mapgen-target`) в исключения антивируса.
 
 ## Сборка frontend
 
