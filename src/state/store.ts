@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { PLAYER_READY_EVENT, type PlayerFeedPayload } from "../core/playerFeed";
 import { projectForPlayer } from "../core/projection";
+import { playerUnderlayCacheKey } from "../core/underlayMip";
 import { createJob, nextVersionId, pushVersion, removeVersion, renameVersion, replaceVersion } from "../core/pregen/jobs";
 import { pregenPhysicalSize, pregenWorldExtent } from "../core/pregen/mapPlacement";
 import { runPipeline } from "../core/pregen/pipeline";
@@ -3927,6 +3928,13 @@ useAppStore.subscribe((state, prev) => {
 
 let playerFeedTimer: ReturnType<typeof setTimeout> | null = null;
 
+/**
+ * Фикс F18: растр подложки для игрока НЕ зависит от камеры — кэшируем по
+ * (карта, версия подложки, версия карты). Раньше каждое движение вида при
+ * открытом окне игрока запускало полный decode + туман + PNG-encode.
+ */
+let playerUnderlayCache: { key: string; value: import("../core/projection").PlayerUnderlay | null } | null = null;
+
 function emitPlayerFeed(immediate = false): void {
   const doEmit = () => {
     void (async () => {
@@ -3937,7 +3945,11 @@ function emitPlayerFeed(immediate = false): void {
       // флаге; растр уже затуманен мастером — скрытое не уходит в окно.
       let playerUnderlay: import("../core/projection").PlayerUnderlay | undefined;
       if (map.underlay?.playerVisible === true) {
-        playerUnderlay = (await buildPlayerUnderlay(map)) ?? undefined;
+        const key = playerUnderlayCacheKey(map.id, map.underlay.updatedAt, map.updatedAt);
+        if (!playerUnderlayCache || playerUnderlayCache.key !== key) {
+          playerUnderlayCache = { key, value: await buildPlayerUnderlay(map) };
+        }
+        playerUnderlay = playerUnderlayCache.value ?? undefined;
       }
       // Проекция фильтруется ЗДЕСЬ, в основном процессе: в окно игрока
       // не уходит ничего скрытого — ни геометрия, ни имена, ни заметки.

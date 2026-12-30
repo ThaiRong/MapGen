@@ -32,6 +32,7 @@ import BattleControls from "./BattleControls";
 import ContextBar from "./ContextBar";
 import { mapWorldExtent, minZoomFor, clampViewCenter } from "../core/mapExtent";
 import { LruMap } from "../core/lru";
+import { chooseMipLevel, underlayVisiblePart } from "../core/underlayMip";
 
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 20;
@@ -245,6 +246,30 @@ function minimapScreenRect(w: number, h: number) {
  */
 const UNDERLAY_CACHE_CAP = 4;
 const underlayImageCache = new LruMap<string, HTMLImageElement>(UNDERLAY_CACHE_CAP);
+
+/**
+ * Фикс F18: кэш mip-уровней (offscreen-canvas 1/2, 1/4, …).
+ * Ключ: dataUrl + уровень. LRU cap — пирамида ограничена.
+ */
+const underlayMipCache = new LruMap<string, HTMLCanvasElement>(8);
+
+function getUnderlayMip(dataUrl: string, img: HTMLImageElement, level: number): HTMLCanvasElement | null {
+  if (level <= 0) return null;
+  const key = `${dataUrl}|${level}`;
+  const cached = underlayMipCache.get(key);
+  if (cached) return cached;
+  const k = 2 ** level;
+  const w = Math.max(1, Math.round(img.naturalWidth / k));
+  const h = Math.max(1, Math.round(img.naturalHeight / k));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(img, 0, 0, w, h);
+  underlayMipCache.set(key, canvas);
+  return canvas;
+}
 
 function getUnderlayImage(dataUrl: string, onLoad: () => void): HTMLImageElement | null {
   const cached = underlayImageCache.get(dataUrl);
@@ -527,18 +552,50 @@ export default function CanvasView() {
 
     // Подложка (итерация 11): картинка под примитивами, только у мастера.
     // В проекцию игрока не входит никогда (см. core/projection.ts).
+    // Фикс F18: рисуется только видимая часть (кроп), с ближайшим
+    // mip-уровнем — без полной растеризации исходника на каждый кадр.
     const underlay = map?.underlay;
     if (map && underlay && underlay.visible) {
       const img = getUnderlayImage(underlay.dataUrl, () => {
         useAppStore.getState().bumpUnderlayVersion();
       });
       if (img) {
-        const a = toS({ x: underlay.x, y: underlay.y });
-        const size = underlayWorldSize(underlay);
-        ctx.save();
-        ctx.globalAlpha = underlay.opacity;
-        ctx.drawImage(img, a.x, a.y, size.width * view.zoom, size.height * view.zoom);
-        ctx.restore();
+        const uSize = underlayWorldSize(underlay);
+        const viewRectW = {
+          x: view.centerX - w / 2 / view.zoom,
+          y: view.centerY - h / 2 / view.zoom,
+          width: w / view.zoom,
+          height: h / view.zoom,
+        };
+        const crop = underlayVisiblePart(
+          viewRectW,
+          { x: underlay.x, y: underlay.y, width: uSize.width, height: uSize.height },
+          img.naturalWidth,
+          img.naturalHeight,
+        );
+        if (crop) {
+          const needPx = crop.ww * view.zoom * dpr;
+          const level = chooseMipLevel(img.naturalWidth, needPx);
+          const source = level === 0 ? img : getUnderlayMip(underlay.dataUrl, img, level);
+          if (source) {
+            const k = 2 ** level;
+            const a = toS({ x: crop.wx, y: crop.wy });
+            ctx.save();
+            ctx.globalAlpha = underlay.opacity;
+            ctx.drawImage(
+              source,
+              crop.sx / k,
+              crop.sy / k,
+              crop.sw / k,
+              crop.sh / k,
+              a.x,
+              a.y,
+              crop.ww * view.zoom,
+              crop.wh * view.zoom,
+            );
+            ctx.restore();
+          }
+        }
       }
     }
 
@@ -1198,6 +1255,7 @@ export default function CanvasView() {
       ctx.lineWidth = 1;
       ctx.strokeRect(0.5, 0.5, mr.width - 1, mr.height - 1);
       // Фикс F17: миникарта показывает уменьшенную подложку под контурами.
+      // Фикс F18: рисуем из mip-уровня, а не из полного исходника.
       const miniUnderlay = map.underlay;
       if (miniUnderlay?.visible) {
         const img = getUnderlayImage(miniUnderlay.dataUrl, () => {
@@ -1207,10 +1265,14 @@ export default function CanvasView() {
           const uSize = underlayWorldSize(miniUnderlay);
           const ua = worldToMini(t, { x: miniUnderlay.x, y: miniUnderlay.y });
           const ub = worldToMini(t, { x: miniUnderlay.x + uSize.width, y: miniUnderlay.y + uSize.height });
-          ctx.save();
-          ctx.globalAlpha = miniUnderlay.opacity;
-          ctx.drawImage(img, ua.x, ua.y, ub.x - ua.x, ub.y - ua.y);
-          ctx.restore();
+          const level = chooseMipLevel(img.naturalWidth, Math.max(1, ub.x - ua.x));
+          const source = level === 0 ? img : getUnderlayMip(miniUnderlay.dataUrl, img, level);
+          if (source) {
+            ctx.save();
+            ctx.globalAlpha = miniUnderlay.opacity;
+            ctx.drawImage(source, ua.x, ua.y, ub.x - ua.x, ub.y - ua.y);
+            ctx.restore();
+          }
         }
       }
       // Содержимое: области/линии — контуры, точки/маркеры/токены — точками.

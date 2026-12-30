@@ -1,6 +1,28 @@
+import { useEffect, useState } from "react";
 import { useAppStore } from "../state/store";
 import { formatCoords } from "../core/scaleBar";
 import { mapUnitsPerWorld, mapUnitLabel } from "../core/physicalSize";
+
+interface MemoryInfo {
+  usedJSHeapSize: number;
+  jsHeapSizeLimit: number;
+}
+
+/** JS heap из performance.memory (Chromium/WebView2); иначе null. */
+function readHeapMb(): number | null {
+  const mem = (performance as unknown as { memory?: MemoryInfo }).memory;
+  return mem ? Math.round(mem.usedJSHeapSize / (1024 * 1024)) : null;
+}
+
+/** Индикатор JS-памяти (фикс F18): отличает рост кучи от кэшей рендера. */
+function useHeapMb(): number | null {
+  const [heap, setHeap] = useState<number | null>(readHeapMb);
+  useEffect(() => {
+    const id = setInterval(() => setHeap(readHeapMb()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  return heap;
+}
 
 export default function StatusBar() {
   const status = useAppStore((s) => s.status);
@@ -15,6 +37,7 @@ export default function StatusBar() {
   const toggleMinimap = useAppStore((s) => s.toggleMinimap);
   const uiScale = useAppStore((s) => s.uiScale);
   const setUiScale = useAppStore((s) => s.setUiScale);
+  const heapMb = useHeapMb();
   const coordText = useAppStore((s) => {
     if (!s.cursor) return null;
     const map = s.project.maps[s.activeMapId];
@@ -76,6 +99,11 @@ export default function StatusBar() {
           <option value={150}>150%</option>
         </select>
       </label>
+      {heapMb !== null && (
+        <span className="hint" title="Память JS (heap). Рост диспетчера задач при стабильном heap — кэши рендера WebView2">
+          {heapMb} МБ
+        </span>
+      )}
     </div>
   );
 }

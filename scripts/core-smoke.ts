@@ -152,6 +152,7 @@ import { pregenPhysicalSize, pregenWorldExtent } from "../src/core/pregen/mapPla
 import { fitZoomFor, mapWorldExtent, minZoomFor, clampViewCenter } from "../src/core/mapExtent";
 import { LruMap } from "../src/core/lru";
 import { downscaleRgba } from "../src/core/pregen/rgbaScale";
+import { chooseMipLevel, MAX_MIP_LEVEL, playerUnderlayCacheKey, underlayVisiblePart } from "../src/core/underlayMip";
 import { readGeotiffFloat32, writeGeotiffFloat32 } from "../src/core/pregen/geotiff";
 import {
   placeSettlements,
@@ -4862,6 +4863,46 @@ const buildShpFixture = (): Uint8Array => {
   const { width, height } = demGridSize(def);
   const gridOnly = (width * height * 200) / (1024 * 1024);
   assert(estimatePipelineMemoryMb(def) > gridOnly, "F17: оценка включает артефакты и композитинг");
+}
+
+/* ---------- Фикс F18: mip-уровни, кроп подложки, кэш растра игрока ---------- */
+
+// 86.1 chooseMipLevel: границы степеней двойки, 0 при needPx ≥ imgW
+{
+  assert(chooseMipLevel(4096, 4096) === 0, "F18: needPx ≥ imgW — исходник");
+  assert(chooseMipLevel(4096, 3000) === 0, "F18: 3000 < 4096, но 1/2 (2048) уже мало — исходник");
+  assert(chooseMipLevel(4096, 2048) === 1, "F18: ровно 1/2 — уровень 1");
+  assert(chooseMipLevel(4096, 1000) === 2, "F18: 1000 ≤ 1024 — уровень 2");
+  assert(chooseMipLevel(4096, 10) === MAX_MIP_LEVEL, "F18: кламп максимального уровня");
+  assert(chooseMipLevel(0, 100) === 0, "F18: вырожденный ввод — исходник");
+}
+// 86.2 underlayVisiblePart: пересечение, кламп, полное закрытие → null
+{
+  const under = { x: -60, y: -40, width: 120, height: 80 };
+  const imgW = 1200, imgH = 800;
+  // Вьюпорт покрывает подложку целиком — весь источник.
+  const full = underlayVisiblePart({ x: -100, y: -100, width: 200, height: 200 }, under, imgW, imgH)!;
+  assert(full.sx === 0 && full.sy === 0 && full.sw === imgW && full.sh === imgH, "F18: полный вид — весь источник");
+  // Вьюпорт — правый нижний квадрант подложки.
+  const quad = underlayVisiblePart({ x: 0, y: 0, width: 60, height: 40 }, under, imgW, imgH)!;
+  assert(quad.sx === 600 && quad.sy === 400 && quad.sw === 600 && quad.sh === 400, "F18: квадрант — половина источника");
+  assert(quad.wx === 0 && quad.wy === 0 && quad.ww === 60 && quad.wh === 40, "F18: мировые координаты кропа");
+  // Подложка вне вьюпорта → null.
+  assert(
+    underlayVisiblePart({ x: 1000, y: 1000, width: 10, height: 10 }, under, imgW, imgH) === null,
+    "F18: вне вида — null",
+  );
+  // Частичный выход за левый край клампится в пределы картинки.
+  const left = underlayVisiblePart({ x: -120, y: -40, width: 90, height: 80 }, under, imgW, imgH)!;
+  assert(left.sx === 0 && left.wx === -60 && left.ww === 90 - 60, "F18: кламп левого края");
+}
+// 86.3 Ключ кэша растра игрока: камера не входит, версии инвалидируют
+{
+  const k1 = playerUnderlayCacheKey("m1", "u1", "t1");
+  assert(k1 === playerUnderlayCacheKey("m1", "u1", "t1"), "F18: ключ стабилен");
+  assert(k1 !== playerUnderlayCacheKey("m1", "u2", "t1"), "F18: смена подложки инвалидирует");
+  assert(k1 !== playerUnderlayCacheKey("m1", "u1", "t2"), "F18: смена карты (туман) инвалидирует");
+  assert(k1 !== playerUnderlayCacheKey("m2", "u1", "t1"), "F18: смена карты инвалидирует");
 }
 // 77.4 Профиль: детерминизм; зигзаг изрезаннее прямой; вырожденный ввод → null
 {
