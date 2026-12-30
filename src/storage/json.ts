@@ -3,7 +3,9 @@ import { validateProject, ValidationError } from "../core/project";
 import type { Project } from "../core/types";
 
 export function serializeProject(project: Project): string {
-  return JSON.stringify(project, null, 2);
+  // Фикс F19: компактный JSON — pretty-print раздувал строку и файл
+  // на ~30% и заметно замедлял stringify/parse сотен МБ.
+  return JSON.stringify(project);
 }
 
 export function deserializeProject(contents: string): Project {
@@ -23,7 +25,8 @@ export interface SavedProject {
 
 /** Сериализует проект вместе с журналом изменений (формат файла .mapkg). */
 export function serializeSave(project: Project, history: ProjectHistory): string {
-  return JSON.stringify({ ...project, history: toHistoryFile(history) }, null, 2);
+  // Фикс F19: компактный JSON (без indent) — см. serializeProject.
+  return JSON.stringify({ ...project, history: toHistoryFile(history) });
 }
 
 /**

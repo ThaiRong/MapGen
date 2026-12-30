@@ -411,6 +411,15 @@ const text = serializeProject(project);
 const restored = deserializeProject(text);
 assert(restored.id === project.id, "загрузка из .mapkg JSON");
 
+// 10a. Фикс F19: компактный JSON (без pretty-print), round-trip цел
+{
+  assert(!text.includes("\n"), "F19: serializeProject — компактный JSON без форматирования");
+  const save = serializeSave(project, createHistory(project));
+  assert(!save.includes("\n"), "F19: serializeSave — компактный JSON без форматирования");
+  const back = deserializeSave(save);
+  assert(back.project.id === project.id, "F19: serializeSave round-trip");
+}
+
 // 11. Повреждённые файлы — понятные ошибки
 try {
   deserializeProject("not json {{{");

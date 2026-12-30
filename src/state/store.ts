@@ -2209,6 +2209,8 @@ export const useAppStore = create<AppState>()((set, get) => {
           const s = get();
           const pg = s.project.pregen;
           if (!pg) return; // проект сменился посреди генерации
+          // Фикс F19: тики прогресса не запускают автосохранение.
+          transientProjectChange = true;
           set({ project: { ...s.project, pregen: { ...pg, versions: replaceVersion(pg.versions, j) } } });
         },
         shouldAbort: () => pregenAbortFlag,
@@ -3720,7 +3722,11 @@ export const useAppStore = create<AppState>()((set, get) => {
     setView: (mapId, view) => {
       const { project } = get();
       const next = setMapView(project, mapId, view);
-      if (next !== project) set({ project: next });
+      // Фикс F19: навигация не должна запускать автосохранение.
+      if (next !== project) {
+        transientProjectChange = true;
+        set({ project: next });
+      }
     },
 
     renameProjectTitle: (title) => {
@@ -3913,8 +3919,21 @@ let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 /** Флаг отмены задания прегенерации (итерация 18): проверяется пайплайном. */
 let pregenAbortFlag = false;
 
+/**
+ * Фикс F19: изменения project, НЕ требующие автосохранения (навигация
+ * камерой через setView, тики прогресса пайплайна). Флаг выставляется
+ * ПЕРЕД set() и синхронно читается подпиской (zustand зовёт подписчиков
+ * синхронно). Иначе каждая панорама/зум сериализовала сотни МБ проекта
+ * (pregen.contents, подложка) в JSON — heap рос до гигабайт.
+ */
+let transientProjectChange = false;
+
 useAppStore.subscribe((state, prev) => {
   if (state.project === prev.project) return;
+  if (transientProjectChange) {
+    transientProjectChange = false;
+    return;
+  }
   if (autosaveTimer) clearTimeout(autosaveTimer);
   autosaveTimer = setTimeout(() => {
     const { project, history } = useAppStore.getState();
