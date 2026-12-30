@@ -30,7 +30,8 @@ import { useAppStore } from "../state/store";
 import FogControls from "./FogControls";
 import BattleControls from "./BattleControls";
 import ContextBar from "./ContextBar";
-import { mapWorldExtent, minZoomFor } from "../core/mapExtent";
+import { mapWorldExtent, minZoomFor, clampViewCenter } from "../core/mapExtent";
+import { LruMap } from "../core/lru";
 
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 20;
@@ -237,8 +238,13 @@ function minimapScreenRect(w: number, h: number) {
   };
 }
 
-/** Кэш картинок подложки: dataUrl → Image. Загрузка асинхронна. */
-const underlayImageCache = new Map<string, HTMLImageElement>();
+/**
+ * Кэш картинок подложки: dataUrl → Image. Загрузка асинхронна.
+ * Фикс F17: LRU с потолком — декодированный битмап это WxH×4 байта,
+ * без вытеснения старые подложки жили в памяти вечно.
+ */
+const UNDERLAY_CACHE_CAP = 4;
+const underlayImageCache = new LruMap<string, HTMLImageElement>(UNDERLAY_CACHE_CAP);
 
 function getUnderlayImage(dataUrl: string, onLoad: () => void): HTMLImageElement | null {
   const cached = underlayImageCache.get(dataUrl);
@@ -410,6 +416,21 @@ export default function CanvasView() {
     const state = useAppStore.getState();
     const map = state.project.maps[state.activeMapId];
     const view = viewRef.current;
+    // Фикс F17: холст фиксирован охватом карты — центр вида не уходит
+    // за пределы, при вьюпорте шире охвата карта центрируется.
+    if (map) {
+      const clamped = clampViewCenter(
+        { x: view.centerX, y: view.centerY },
+        mapWorldExtent(map),
+        w,
+        h,
+        view.zoom,
+      );
+      if (clamped.x !== view.centerX || clamped.y !== view.centerY) {
+        view.centerX = clamped.x;
+        view.centerY = clamped.y;
+      }
+    }
     const toS = (pt: Vec2): Vec2 => ({
       x: (pt.x - view.centerX) * view.zoom + w / 2,
       y: (pt.y - view.centerY) * view.zoom + h / 2,
@@ -1167,7 +1188,7 @@ export default function CanvasView() {
         width: w / view.zoom,
         height: h / view.zoom,
       };
-      const world = minimapWorldRect(contentBBox(map), viewRect);
+      const world = minimapWorldRect(contentBBox(map, { includeUnderlay: true }), viewRect);
       const t = minimapTransform(world, mr.width, mr.height);
       ctx.save();
       ctx.translate(mr.x, mr.y);
@@ -1176,6 +1197,22 @@ export default function CanvasView() {
       ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
       ctx.lineWidth = 1;
       ctx.strokeRect(0.5, 0.5, mr.width - 1, mr.height - 1);
+      // Фикс F17: миникарта показывает уменьшенную подложку под контурами.
+      const miniUnderlay = map.underlay;
+      if (miniUnderlay?.visible) {
+        const img = getUnderlayImage(miniUnderlay.dataUrl, () => {
+          useAppStore.getState().bumpUnderlayVersion();
+        });
+        if (img) {
+          const uSize = underlayWorldSize(miniUnderlay);
+          const ua = worldToMini(t, { x: miniUnderlay.x, y: miniUnderlay.y });
+          const ub = worldToMini(t, { x: miniUnderlay.x + uSize.width, y: miniUnderlay.y + uSize.height });
+          ctx.save();
+          ctx.globalAlpha = miniUnderlay.opacity;
+          ctx.drawImage(img, ua.x, ua.y, ub.x - ua.x, ub.y - ua.y);
+          ctx.restore();
+        }
+      }
       // Содержимое: области/линии — контуры, точки/маркеры/токены — точками.
       ctx.strokeStyle = "rgba(215, 217, 224, 0.5)";
       ctx.fillStyle = "rgba(215, 217, 224, 0.5)";
@@ -1294,7 +1331,22 @@ export default function CanvasView() {
     const wrap = wrapRef.current;
     if (!canvas || !wrap) return;
 
-    const observer = new ResizeObserver(() => draw());
+    const observer = new ResizeObserver(() => {
+      // Фикс F17: после ресайза (панели, окно) карта с охватом при
+      // максимальном отдалении снова покрывает весь холст.
+      const st = useAppStore.getState();
+      const m = st.project.maps[st.activeMapId];
+      if (m) {
+        const extent = mapWorldExtent(m);
+        if (extent) {
+          const { w: vw, h: vh } = size();
+          const minZ = minZoomFor(vw, vh, extent, MIN_ZOOM, MAX_ZOOM);
+          const view = viewRef.current;
+          if (view.zoom < minZ) view.zoom = minZ;
+        }
+      }
+      draw();
+    });
     observer.observe(wrap);
 
     const onWheel = (e: WheelEvent) => {
@@ -1368,7 +1420,7 @@ export default function CanvasView() {
             width: mw / view.zoom,
             height: mh / view.zoom,
           };
-          const world = minimapWorldRect(contentBBox(map), viewRect);
+          const world = minimapWorldRect(contentBBox(map, { includeUnderlay: true }), viewRect);
           const t = minimapTransform(world, mr.width, mr.height);
           const target = miniToWorld(t, { x: pos.x - mr.x, y: pos.y - mr.y });
           view.centerX = target.x;
@@ -1675,7 +1727,7 @@ export default function CanvasView() {
             width: mw / view.zoom,
             height: mh / view.zoom,
           };
-          const t = minimapTransform(minimapWorldRect(contentBBox(map), viewRect), mr.width, mr.height);
+          const t = minimapTransform(minimapWorldRect(contentBBox(map, { includeUnderlay: true }), viewRect), mr.width, mr.height);
           const target = miniToWorld(t, { x: pos.x - mr.x, y: pos.y - mr.y });
           view.centerX = target.x;
           view.centerY = target.y;

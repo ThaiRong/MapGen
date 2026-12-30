@@ -149,7 +149,9 @@ import {
 } from "../src/core/pregen/structure";
 import type { CoastlineProfile } from "../src/core/pregen/structure";
 import { pregenPhysicalSize, pregenWorldExtent } from "../src/core/pregen/mapPlacement";
-import { fitZoomFor, mapWorldExtent, minZoomFor } from "../src/core/mapExtent";
+import { fitZoomFor, mapWorldExtent, minZoomFor, clampViewCenter } from "../src/core/mapExtent";
+import { LruMap } from "../src/core/lru";
+import { downscaleRgba } from "../src/core/pregen/rgbaScale";
 import { readGeotiffFloat32, writeGeotiffFloat32 } from "../src/core/pregen/geotiff";
 import {
   placeSettlements,
@@ -4805,6 +4807,61 @@ const buildShpFixture = (): Uint8Array => {
   };
   const ext2 = mapWorldExtent(psMap)!;
   assert(ext2.x === -60 && ext2.y === -40 && ext2.width === 120 && ext2.height === 80, "F16: охват из physicalSize");
+}
+
+/* ---------- Фикс F17: фиксированный холст, LRU-кэш, даунскейл слоёв ---------- */
+
+// 85.1 clampViewCenter: границы, центрирование широкого вьюпорта, null-охват
+{
+  const ext = { x: -60, y: -40, width: 120, height: 80 };
+  // Вьюпорт 60×40 усл. ед. (zoom 2 при 120×80 px): центр в пределах ±(60-30).
+  const inside = clampViewCenter({ x: 0, y: 0 }, ext, 120, 80, 2);
+  assert(inside.x === 0 && inside.y === 0, "F17: центр внутри охвата не меняется");
+  const out = clampViewCenter({ x: 1000, y: -1000 }, ext, 120, 80, 2);
+  assert(out.x === 30 && out.y === -20, "F17: центр отсекается к краю охвата");
+  // Вьюпорт шире охвата (zoom 0.5 → вид 240×160): пин к центру охвата.
+  const wide = clampViewCenter({ x: 500, y: 500 }, ext, 120, 80, 0.5);
+  assert(wide.x === 0 && wide.y === 0, "F17: вьюпорт шире охвата — центр пришпилен");
+  const free = clampViewCenter({ x: 9999, y: -9999 }, null, 120, 80, 1);
+  assert(free.x === 9999 && free.y === -9999, "F17: без охвата центр свободен");
+}
+// 85.2 LRU: cap, вытеснение старейшего, get освежает
+{
+  const lru = new LruMap<string, number>(2);
+  lru.set("a", 1);
+  lru.set("b", 2);
+  lru.set("c", 3); // вытесняет a
+  assert(!lru.has("a") && lru.get("b") === 2 && lru.get("c") === 3, "F17: LRU вытеснил старейший");
+  lru.get("b"); // освежаем b: теперь c — самая старая
+  lru.set("d", 4);
+  assert(lru.has("b") && !lru.has("c") && lru.has("d"), "F17: get освежает запись");
+  lru.delete("b");
+  assert(!lru.has("b") && lru.size === 1, "F17: delete");
+}
+// 85.3 downscaleRgba: потолок, пропорции, усреднение, малые не трогаем
+{
+  // 4×2 чёрных + 4×2 белых по горизонтали → даунскейл до 2×1 серых.
+  const w = 8, h = 2;
+  const src = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const v = x < w / 2 ? 0 : 255;
+      const i = (y * w + x) * 4;
+      src[i] = v; src[i + 1] = v; src[i + 2] = v; src[i + 3] = 255;
+    }
+  }
+  const d = downscaleRgba(src, w, h, 2);
+  assert(d.width === 2 && d.height === 1, "F17: даунскейл до потолка, пропорции");
+  assert(d.rgba[0] === 0 && d.rgba[4] === 255, "F17: усреднение сохраняет полюса");
+  const small = downscaleRgba(src, w, h, 16);
+  assert(small.rgba === src && small.width === w, "F17: малые изображения не трогаем");
+}
+// 85.4 Оценка памяти учитывает артефакты: больше прежней чисто-сеточной
+{
+  const def = defaultMapSpec();
+  const { width, height } = demGridSize(def);
+  const gridOnly = (width * height * 200) / (1024 * 1024);
+  assert(estimatePipelineMemoryMb(def) > gridOnly, "F17: оценка включает артефакты и композитинг");
 }
 // 77.4 Профиль: детерминизм; зигзаг изрезаннее прямой; вырожденный ввод → null
 {

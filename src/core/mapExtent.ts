@@ -71,3 +71,29 @@ export function minZoomFor(
   const fit = fitZoomFor(viewW, viewH, extent);
   return Math.max(EXTENT_ABS_MIN_ZOOM, Math.min(fit, maxZoom));
 }
+
+/**
+ * Кламп центра вида в пределах охвата (фикс F17): карту нельзя утащить
+ * за край. Если вьюпорт шире/выше охвата по оси (зум «вся карта»),
+ * центр по этой оси пришпилен к центру охвата. Охвата нет — центр
+ * возвращается без изменений (ручные карты не ограничиваются).
+ */
+export function clampViewCenter(
+  center: { x: number; y: number },
+  extent: Rect | null,
+  viewW: number,
+  viewH: number,
+  zoom: number,
+): { x: number; y: number } {
+  if (!extent || zoom <= 0) return center;
+  const axis = (c: number, start: number, size: number, viewSize: number): number => {
+    if (viewSize >= size) return start + size / 2;
+    const min = start + viewSize / 2;
+    const max = start + size - viewSize / 2;
+    return Math.min(max, Math.max(min, c));
+  };
+  return {
+    x: axis(center.x, extent.x, extent.width, viewW / zoom),
+    y: axis(center.y, extent.y, extent.height, viewH / zoom),
+  };
+}

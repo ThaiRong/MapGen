@@ -34,6 +34,7 @@ import type { DemResult, DemStats } from "./terrain";
 import { riversOverlayRgba, riversToGeoJson, runHydrology } from "./hydrology";
 import type { HydrologyResult, HydrologyStats } from "./hydrology";
 import { writeGeotiffFloat32 } from "./geotiff";
+import { downscaleRgba } from "./rgbaScale";
 import { placeSettlements, settlementsToGeoJson } from "./settlements";
 import type { SettlementPoint, SettlementStats } from "./settlements";
 import { nameSettlements } from "./names";
@@ -216,11 +217,26 @@ export interface PipelineResult {
 export const PIPELINE_MEMORY_BYTES_PER_CELL = 200;
 /** Фикс F8: бюджет пиковой памяти пайплайна, МБ (лимит вкладки WebView2). */
 export const PIPELINE_MEMORY_BUDGET_MB = 1500;
+/**
+ * Фикс F17: PNG-артефакты версии живут в проекте (dataUrl) и в памяти.
+ * Эвристика: ~0,5 байт/px сжатый PNG × 1,33 (base64) на слой полного
+ * размера; отладочные слои кодируются уменьшенными (≤1024).
+ */
+export const PIPELINE_ARTIFACT_PNG_BYTES_PER_PX = 0.5 * 1.33;
+/** Фикс F17: потолок большей стороны отладочных слоёв рендера. */
+export const DEBUG_LAYER_MAX_SIDE = 1024;
 
 /** Оценка пиковой памяти пайплайна в МБ по спецификации. */
 export function estimatePipelineMemoryMb(spec: MapSpec): number {
   const { width, height } = demGridSize(spec);
-  return (width * height * PIPELINE_MEMORY_BYTES_PER_CELL) / (1024 * 1024);
+  const gridMb = (width * height * PIPELINE_MEMORY_BYTES_PER_CELL) / (1024 * 1024);
+  // Артефакты: base + final (полный размер), dem/rivers превью, 4 отладочных
+  // слоя (уменьшенные) + пик RGBA-композитинга (2 буфера × 4 Б/px).
+  const fullPx = width * height;
+  const dbgPx = Math.min(width, DEBUG_LAYER_MAX_SIDE) * Math.min(height, DEBUG_LAYER_MAX_SIDE);
+  const artifactsMb = ((4 * fullPx + 4 * dbgPx) * PIPELINE_ARTIFACT_PNG_BYTES_PER_PX) / (1024 * 1024);
+  const compositeMb = (2 * fullPx * 4) / (1024 * 1024);
+  return gridMb + artifactsMb + compositeMb;
 }
 
 /**
@@ -588,10 +604,21 @@ export async function runPipeline(job: GenerationVersion, hooks: PipelineHooks):
       }
     } else {
       addArtifact("base_map.png", "png", hooks.encodePng(rendered.baseRgba, w, h));
-      addArtifact("hillshade.png", "png", hooks.encodePng(rendered.hillshadeRgba, w, h));
-      addArtifact("hypsometry.png", "png", hooks.encodePng(rendered.hypsometryLayer, w, h));
-      addArtifact("forest.png", "png", hooks.encodePng(rendered.forestLayer, w, h));
-      addArtifact("water.png", "png", hooks.encodePng(rendered.waterLayer, w, h));
+      // Фикс F17: отладочные слои — только для диагностики, кодируем
+      // уменьшенными (≤1024 по большей стороне), экономия памяти версии.
+      const dbg = (rgba: Uint8ClampedArray): { dataUrl: string; note?: string } => {
+        const d = downscaleRgba(rgba, w, h, DEBUG_LAYER_MAX_SIDE);
+        const note = d.width === w ? undefined : `половинный размер: ${d.width}×${d.height} (исходно ${w}×${h})`;
+        return { dataUrl: hooks.encodePng!(d.rgba, d.width, d.height), note };
+      };
+      const hill = dbg(rendered.hillshadeRgba);
+      addArtifact("hillshade.png", "png", hill.dataUrl, hill.note);
+      const hyps = dbg(rendered.hypsometryLayer);
+      addArtifact("hypsometry.png", "png", hyps.dataUrl, hyps.note);
+      const forest = dbg(rendered.forestLayer);
+      addArtifact("forest.png", "png", forest.dataUrl, forest.note);
+      const water = dbg(rendered.waterLayer);
+      addArtifact("water.png", "png", water.dataUrl, water.note);
     }
     addArtifact("contours.geojson", "json", rendered.contoursGeoJson);
     addArtifact("render_stats.json", "json", JSON.stringify(rendered.stats, null, 2));
